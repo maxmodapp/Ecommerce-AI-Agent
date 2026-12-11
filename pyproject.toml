@@ -5,6 +5,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.15,<2",
     "fastapi>=0.116,<1",
+    "google-genai>=3.7,<4",
     "httpx>=0.28,<1",
     "langchain>=1.5,<2",
     "langchain-google-genai>=4.5,<5",
@@ -16,7 +17,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-chat = ["google-genai[local-tokenizer]>=3.7,<4"]
 embeddings = [
     "sentence-transformers>=5,<6",
     "torch>=2.6,<3",

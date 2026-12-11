@@ -19,7 +19,6 @@ services:
     build:
       context: .
       args:
-        CHAT_ENABLED: ${CHAT_ENABLED:-false}
         LOCAL_EMBEDDINGS_ENABLED: ${LOCAL_EMBEDDINGS_ENABLED:-${CHAT_ENABLED:-false}}
     depends_on:
       db:

@@ -169,6 +169,11 @@ con `LOCAL_EMBEDDINGS_ENABLED=false`. Para usar E5 en esa imagen, habilitá
 la opción y reconstruí. El valor de la opción solo controla las dependencias
 locales y se configura aparte de la selección por tienda.
 
+En un servicio que construye el Dockerfile directamente, configurá
+`LOCAL_EMBEDDINGS_ENABLED=false` como argumento de build y como variable de
+entorno de la API. Configurá `CHAT_ENABLED=true` en el entorno de ejecución.
+El conteo del historial usa el modelo Gemini configurado a través de su API.
+
 Para una instalación nueva de DulceMartina en una imagen liviana, agregá
 `--new-store-profile cloudflare-bge-m3` al comando inicial del catálogo.
 Para una tienda existente, usá los comandos de reindexación y activación.

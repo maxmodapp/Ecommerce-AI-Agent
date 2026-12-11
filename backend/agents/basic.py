@@ -1,10 +1,12 @@
 import argparse
 import json
-from collections.abc import AsyncGenerator, Mapping, Sequence
+import logging
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Literal
 
+from google.genai import types
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelRequest, dynamic_prompt
 from langchain.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
@@ -28,6 +30,9 @@ from backend.tools.catalog import (
     search_products,
 )
 from backend.tools.policies import search_policies
+
+
+logger = logging.getLogger(__name__)
 
 
 _SYSTEM_PROMPT = """Sos un asistente de ecommerce. Respondé en español.
@@ -139,37 +144,31 @@ async def stream_turn(
     yield messages
 
 
-def create_history_token_counter(model_name: str):
-    model_name = model_name.removeprefix("models/")
-    if model_name in {"gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview"}:
-        from transformers import AutoTokenizer
+def create_history_token_counter(
+    model: ChatGoogleGenerativeAI,
+) -> Callable[[Sequence[BaseMessage]], int | None]:
+    client = model.client
+    if client is None:
+        raise ValueError("El cliente de Gemini no está inicializado.")
+    config = types.CountTokensConfig(http_options=types.HttpOptions(
+        timeout=2_000, retry_options=types.HttpRetryOptions(attempts=1),
+    ))
 
-        # Use the same text tokenizer as the SDK's Gemma 4 processor.
-        tokenizer = AutoTokenizer.from_pretrained("google/gemma-4-E4B-it")
-
-        def count_gemma_history(history: Sequence[BaseMessage]) -> int:
-            contents = [{
-                "role": "user" if isinstance(message, HumanMessage) else "assistant",
-                "content": message.text,
-            } for message in history]
-            tokens = tokenizer.apply_chat_template(contents, tokenize=True, return_dict=True)
-            return len(tokens["input_ids"])
-
-        return count_gemma_history
-
-    from google.genai import local_tokenizer, types
-
-    tokenizer = local_tokenizer.LocalTokenizer(model_name=model_name)
-
-    def count(history: Sequence[BaseMessage]) -> int:
+    def count(history: Sequence[BaseMessage]) -> int | None:
+        if not history:
+            return 0
         contents = [types.Content(
             role="user" if isinstance(message, HumanMessage) else "model",
             parts=[types.Part(text=message.text)],
         ) for message in history]
-        result = tokenizer.count_tokens(contents)
-        if result.total_tokens is None:
-            raise RuntimeError("El tokenizador local no devolvió un recuento.")
-        return result.total_tokens
+        try:
+            result = client.models.count_tokens(model=model.model, contents=contents, config=config)
+        except Exception as error:
+            # A provider or transport failure during counting should not fail the chat.
+            logger.warning("Gemini no pudo contar los tokens del historial (%s).", type(error).__name__)
+            return None
+        total = result.total_tokens if result is not None else None
+        return total if total is not None and total > 0 else None
 
     return count
 

@@ -15,12 +15,10 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     UV_LINK_MODE=copy
 
-ARG CHAT_ENABLED=false
 ARG LOCAL_EMBEDDINGS_ENABLED=false
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     set --; \
-    case "$CHAT_ENABLED" in true|1) set -- "$@" --extra chat ;; esac; \
     case "$LOCAL_EMBEDDINGS_ENABLED" in true|1) set -- "$@" --extra embeddings ;; esac; \
     uv sync --locked "$@"
 

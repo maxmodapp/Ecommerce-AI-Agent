@@ -1,15 +1,17 @@
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from langchain.messages import AIMessage, ToolMessage
+from langchain.messages import AIMessage, HumanMessage, ToolMessage
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from backend.agents.basic import AgentUpdate
+from backend.agents.basic import AgentUpdate, create_history_token_counter
 from backend.api.chat import ChatEventStream
 from backend.core.config import Settings
 from backend.database.connection import create_database_engine
@@ -72,6 +74,40 @@ def test_model_limit_drops_complete_turns_and_preserves_card_order():
     assert [message.text for message in history][0] == "Opciones"
     assert len(history) == 2
     assert f"1. ID {first_card}\n2. ID {second_card}" in history[-1].text
+
+
+def test_history_counter_uses_the_configured_gemini_model_only_when_needed():
+    count_tokens = Mock(return_value=SimpleNamespace(total_tokens=31))
+    model = SimpleNamespace(
+        model="models/gemini-3.5-flash-lite", client=SimpleNamespace(models=SimpleNamespace(count_tokens=count_tokens)),
+    )
+    count = create_history_token_counter(model)
+    assert count([]) == 0
+    count_tokens.assert_not_called()
+
+    assert count([HumanMessage(content="¿Tienen algodón?"), AIMessage(content="Sí.")]) == 31
+    count_tokens.assert_called_once()
+    request = count_tokens.call_args.kwargs
+    assert request["model"] == model.model
+    assert [(content.role, content.parts[0].text) for content in request["contents"]] == [
+        ("user", "¿Tienen algodón?"), ("model", "Sí."),
+    ]
+    assert request["config"].http_options.timeout == 2_000
+    assert request["config"].http_options.retry_options.attempts == 1
+
+
+def test_model_history_uses_local_estimate_for_the_rest_of_the_turn_after_a_timeout():
+    count_tokens = Mock(side_effect=TimeoutError)
+    model = SimpleNamespace(
+        model="models/gemini-3.5-flash-lite", client=SimpleNamespace(models=SimpleNamespace(count_tokens=count_tokens)),
+    )
+    turns = [
+        (Message(content="á" * 1_000), Message(content="Respuesta anterior", message_metadata={})),
+        (Message(content="¿Y en azul?"), Message(content="Sí, está disponible.", message_metadata={})),
+    ]
+    history = model_history(turns, create_history_token_counter(model))
+    assert [message.text for message in history] == ["¿Y en azul?", "Sí, está disponible."]
+    count_tokens.assert_called_once()
 
 
 @pytest.fixture

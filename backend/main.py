@@ -70,7 +70,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
                         yield update
 
             application.state.chat_service = ChatService(
-                database_engine, settings, run_chat, create_history_token_counter(model.model),
+                database_engine, settings, run_chat, create_history_token_counter(model),
                 identity_verifiers={}, stream_chat=stream_chat,
             )
             maintenance = asyncio.create_task(maintain_chat_history(database_engine))

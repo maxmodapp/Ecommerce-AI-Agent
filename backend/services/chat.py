@@ -109,7 +109,7 @@ def format_response(messages: Sequence[BaseMessage]) -> ChatResponse:
 
 
 def model_history(
-    turns: Sequence[tuple[Message, Message]], count_tokens: Callable[[Sequence[BaseMessage]], int],
+    turns: Sequence[tuple[Message, Message]], count_tokens: Callable[[Sequence[BaseMessage]], int | None],
 ) -> list[BaseMessage]:
     history: list[BaseMessage] = []
     for user, reply in turns:
@@ -124,9 +124,20 @@ def model_history(
             content += f"\n\nTarjetas de productos mostradas, en orden:\n{references}"
         history.append(AIMessage(content=content))
 
-    while history and count_tokens(history) > HISTORY_TOKEN_LIMIT:
+    while history:
+        total = count_tokens(history)
+        if total is None:
+            count_tokens = _estimate_history_tokens
+            total = _estimate_history_tokens(history)
+        if total <= HISTORY_TOKEN_LIMIT:
+            break
         history = history[2:]
     return history
+
+
+def _estimate_history_tokens(history: Sequence[BaseMessage]) -> int:
+    # Allow one token per UTF-8 byte plus room for the message role and delimiters.
+    return sum(len(message.text.encode("utf-8")) + 8 for message in history)
 
 
 def token_hash(token: str) -> str:
@@ -162,7 +173,7 @@ class ChatService:
         engine: Engine,
         settings: Settings,
         run_chat: Callable[[str, Store, Sequence[BaseMessage]], Sequence[BaseMessage]],
-        count_tokens: Callable[[Sequence[BaseMessage]], int],
+        count_tokens: Callable[[Sequence[BaseMessage]], int | None],
         identity_verifiers: Mapping[str, CustomerIdentityVerifier],
         *,
         stream_chat: Callable[
