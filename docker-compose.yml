@@ -1,0 +1,54 @@
+name: ecommerce-ai-agent
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.3-pg17-bookworm@sha256:be400b50812ab2cc908ed78593fda2e51e3b45fe774fa637f1c7b16e68531d95
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Definí POSTGRES_DB en .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Definí POSTGRES_USER en .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Definí POSTGRES_PASSWORD en .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build:
+      context: .
+      args:
+        CHAT_ENABLED: ${CHAT_ENABLED:-false}
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_DB: ${POSTGRES_DB:?Definí POSTGRES_DB en .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Definí POSTGRES_USER en .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Definí POSTGRES_PASSWORD en .env}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
+      CHAT_ENABLED: ${CHAT_ENABLED:-false}
+      CHAT_STORE_PUBLIC_ID: ${CHAT_STORE_PUBLIC_ID:-tienda-demo}
+      CHAT_WIDGET_ORIGIN: ${CHAT_WIDGET_ORIGIN:-http://localhost:3000}
+      CHAT_SESSION_DAYS: ${CHAT_SESSION_DAYS:-7}
+      HF_HOME: /model-cache
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      UV_CACHE_DIR: /model-cache/uv
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - embedding-cache:/model-cache
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/v1/health', timeout=6).close()"]
+      interval: 2s
+      timeout: 7s
+      retries: 20
+      start_period: 90s
+
+volumes:
+  postgres-data:
+  embedding-cache:
+

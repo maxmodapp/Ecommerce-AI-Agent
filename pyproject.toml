@@ -1,0 +1,49 @@
+[project]
+name = "ecommerce-ai-agent"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "alembic>=1.15,<2",
+    "fastapi>=0.116,<1",
+    "httpx>=0.28,<1",
+    "langchain>=1.5,<2",
+    "langchain-google-genai>=4.5,<5",
+    "pgvector>=0.4,<1",
+    "psycopg[binary]>=3.2,<4",
+    "pydantic-settings>=2.10,<3",
+    "sqlalchemy>=2.0,<3",
+    "uvicorn>=0.35,<1",
+]
+
+[project.optional-dependencies]
+chat = ["google-genai[local-tokenizer]>=3.7,<4"]
+embeddings = [
+    "sentence-transformers>=5,<6",
+    "torch>=2.6,<3",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8,<10",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]
+addopts = "-m 'not integration and not embeddings'"
+markers = [
+    "integration: requiere la instancia PostgreSQL de Compose con las migraciones aplicadas",
+    "embeddings: requiere las dependencias opcionales y los pesos de E5",
+]
+
