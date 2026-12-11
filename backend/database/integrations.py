@@ -7,6 +7,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import Session
 
+from backend.core.config import DEFAULT_EMBEDDING_PROFILE
 from backend.database.models import Integration, Store, SyncJob
 from backend.database.products import CatalogChanges
 
@@ -39,7 +40,7 @@ def find_active_store_integration(
 
 
 def find_active_integration_source(connection: Connection, integration_id: UUID) -> RowMapping | None:
-    return connection.execute(select(Integration.__table__).join(Store).where(
+    return connection.execute(select(Integration.__table__, Store.embedding_profile).join(Store).where(
         Integration.id == integration_id, Integration.status == "active", Store.active.is_(True),
     )).mappings().one_or_none()
 
@@ -66,11 +67,13 @@ def unlock_sync(connection: Connection, key: str) -> None:
 def configure_catalog_source(
     connection: Connection, *, store_public_id: str, name: str, platform: str,
     base_url: str, public_url: str, currency: str, default_agent_config: dict[str, str] | None = None,
+    default_embedding_profile: str = DEFAULT_EMBEDDING_PROFILE,
 ) -> UUID:
     connection.execute(pg_insert(Store).values(
         public_id=store_public_id, name=name, currency=currency, language="es", website_url=public_url,
         agent_enabled=True, widget_config={"allowed_origins": [public_url]},
         agent_config=default_agent_config or {},
+        embedding_profile=default_embedding_profile,
     ).on_conflict_do_nothing(index_elements=[Store.public_id]))
     store = connection.execute(select(Store.__table__).where(Store.public_id == store_public_id)
                                .with_for_update()).mappings().one()

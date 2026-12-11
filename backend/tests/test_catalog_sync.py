@@ -9,7 +9,7 @@ from sqlalchemy import delete, select, update
 from backend.core.config import Settings
 from backend.database.connection import create_database_engine
 from backend.database.integrations import configure_catalog_source
-from backend.database.models import Integration, Product, ProductVariant, Store, SyncJob
+from backend.database.models import Integration, Product, ProductEmbedding, ProductVariant, Store, SyncJob
 from backend.integrations.base import CatalogError
 from backend.integrations.dulcemartina.__main__ import DEFAULT_AGENT_CONFIG
 from backend.integrations.registry import catalog_adapter
@@ -101,7 +101,8 @@ def test_installation_fills_missing_profile_and_preserves_store_preferences(inst
             "currency": "ARS", "default_agent_config": DEFAULT_AGENT_CONFIG, **CONFIG,
         }
 
-        assert configure_catalog_source(connection, **args) == integration_id
+        assert configure_catalog_source(connection, **args, default_embedding_profile="cloudflare-bge-m3") == integration_id
+        assert connection.scalar(select(Store.embedding_profile).where(Store.id == store_id)) == "e5-local"
         profile = connection.scalar(select(Store.agent_config).where(Store.id == store_id))
         assert profile == {**DEFAULT_AGENT_CONFIG, "response_style": "Breve"}
 
@@ -118,13 +119,15 @@ def test_sync_preserves_ids_reindexes_text_and_reconciles_only_a_complete_snapsh
     embedder = FakeEmbedder()
 
     def run():
-        return sync_catalog(engine, embedder, http, integration_id=integration_id)
+        return sync_catalog(engine, lambda _profile: embedder, http, integration_id=integration_id)
 
     def stored_ids():
         with engine.connect() as connection:
-            product = connection.execute(select(Product.id, Product.active, Product.content_hash).where(
-                Product.integration_id == integration_id,
-            )).one()
+            product = connection.execute(
+                select(Product.id, Product.active, ProductEmbedding.content_hash)
+                .outerjoin(ProductEmbedding, ProductEmbedding.product_id == Product.id)
+                .where(Product.integration_id == integration_id)
+            ).one()
             variants = connection.execute(select(ProductVariant.id, ProductVariant.stock).where(
                 ProductVariant.product_id == product.id,
             ).order_by(ProductVariant.external_variant_id)).all()

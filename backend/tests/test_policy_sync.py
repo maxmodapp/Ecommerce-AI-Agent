@@ -76,7 +76,7 @@ def test_policy_sync_reuses_chunks_and_keeps_published_content_if_generation_fai
 
     def run():
         with httpx.Client() as http:
-            return sync_policies(engine, embedder, http, integration_id=integration_id)
+            return sync_policies(engine, lambda _profile: embedder, http, integration_id=integration_id)
 
     def stored():
         with engine.connect() as connection:

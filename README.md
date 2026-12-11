@@ -68,7 +68,7 @@ ese proyecto. [Claves de Gemini](https://aistudio.google.com/apikey) ·
 Con Compose iniciado, ejecutá el agente por consola.
 
 ```powershell
-docker compose run --rm --no-deps api uv run --locked --extra embeddings python -m backend.agents.basic "Tenés remeras de algodón?"
+docker compose run --rm --no-deps api python -m backend.agents.basic "Tenés remeras de algodón?"
 ```
 
 La salida incluye las llamadas a herramientas, sus resultados y la respuesta
@@ -85,8 +85,8 @@ Con Gemini configurado en `.env`, habilitá `CHAT_ENABLED=true` y reconstruí.
 docker compose up --build --wait --wait-timeout 180
 ```
 
-El primer arranque con chat descarga los archivos públicos del modelo de
-embeddings y del tokenizador local al volumen `embedding-cache`.
+El primer uso de E5 descarga los archivos públicos del modelo y del
+tokenizador local al volumen `embedding-cache`.
 
 Con DulceMartina corriendo en `http://localhost:3000`, sincronizá su catálogo.
 
@@ -142,4 +142,34 @@ Abrí DulceMartina, preguntá por un producto del catálogo importado y verific�
 que el widget muestre el texto a medida que llega y las fichas al terminar.
 Recargá la tienda y volvé a abrir el panel para comprobar la recuperación de
 la conversación en un navegador que conserva su cookie.
+
+## Modelo de embeddings por tienda
+
+Las tiendas empiezan con `e5-local`. Para probar BGE-M3, completá
+`CLOUDFLARE_ACCOUNT_ID` y `CLOUDFLARE_API_TOKEN` en `.env`. Aplicá el código
+y las migraciones con `docker compose up -d --build --wait`. Para la primera
+prueba usá una copia de tu PostgreSQL de desarrollo.
+
+```powershell
+docker compose exec api python -m backend.embeddings reindex --store dulcemartina --profile cloudflare-bge-m3
+docker compose exec api python -m backend.embeddings activate --store dulcemartina --profile cloudflare-bge-m3
+```
+
+`reindex` genera vectores para los productos y documentos que ya están en
+PostgreSQL, para ese perfil y esa tienda. Conserva los vectores vigentes y
+puede reutilizar el trabajo guardado al repetir el comando. `activate`
+cambia el perfil de búsqueda solo cuando todos los registros activos de la
+tienda tienen vectores vigentes para el modelo elegido. Las sincronizaciones
+posteriores usan el perfil activo.
+
+Para volver a E5, ejecutá `activate` con `--profile e5-local`. Si hubo
+cambios desde la última vez que se indexó E5, ejecutá primero `reindex` para
+ese perfil. Una imagen para alojar solo tiendas con BGE-M3 puede construirse
+con `LOCAL_EMBEDDINGS_ENABLED=false`. Para usar E5 en esa imagen, habilitá
+la opción y reconstruí. El valor de la opción solo controla las dependencias
+locales y se configura aparte de la selección por tienda.
+
+Para una instalación nueva de DulceMartina en una imagen liviana, agregá
+`--new-store-profile cloudflare-bge-m3` al comando inicial del catálogo.
+Para una tienda existente, usá los comandos de reindexación y activación.
 

@@ -1,13 +1,16 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import UUID
 
 import httpx
 from sqlalchemy import Engine
 
-from backend.database.index_repository import replace_document_chunks, reusable_document_embeddings
+from backend.database.index_repository import (
+    lock_embedding_profile, replace_document_chunks, reusable_document_embeddings,
+)
 from backend.database.integrations import find_active_integration_source, try_lock_sync, unlock_sync
 from backend.database.policies import find_policy_document, save_policy_document
-from backend.embeddings.e5 import Embedder
+from backend.embeddings.base import Embedder
 from backend.integrations.base import PolicySourceError
 from backend.integrations.registry import policy_adapter
 from backend.services.indexing import prepare_document_index
@@ -22,11 +25,10 @@ class PolicySyncResult:
 
 
 def sync_policies(
-    engine: Engine, embedder: Embedder, http: httpx.Client, *, integration_id: UUID,
+    engine: Engine, get_embedder: Callable[[str], Embedder], http: httpx.Client, *, integration_id: UUID,
 ) -> PolicySyncResult:
     result = PolicySyncResult()
     lock_key = f"policies:{integration_id}"
-    spec = embedder.spec
     with engine.connect() as connection:
         locked = try_lock_sync(connection, lock_key)
         connection.commit()
@@ -38,6 +40,8 @@ def sync_policies(
                 if source is None:
                     raise PolicySourceError("La integración no existe o está inactiva.")
             store_id = source["store_id"]
+            embedder = get_embedder(source["embedding_profile"])
+            spec = embedder.spec
             documents = policy_adapter(source["platform"], source["config"], http).fetch_policies()
             if len({document.external_document_id for document in documents}) != len(documents):
                 raise PolicySourceError("La fuente contiene un ID de documento duplicado.")
@@ -60,6 +64,8 @@ def sync_policies(
                 if not index.chunks:
                     raise PolicySourceError("El documento de políticas no contiene fragmentos indexables.")
                 with connection.begin():
+                    if lock_embedding_profile(connection, store_id) != source["embedding_profile"]:
+                        raise PolicySourceError("El perfil de embeddings cambió. Volvé a sincronizar las políticas.")
                     if find_active_integration_source(connection, integration_id) is None:
                         raise PolicySourceError("La integración quedó inactiva durante la sincronización.")
                     document = save_policy_document(

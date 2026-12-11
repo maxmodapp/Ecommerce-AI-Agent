@@ -7,17 +7,20 @@ from sqlalchemy import (
     BigInteger,
     Connection,
     Text,
+    and_,
     cast,
     delete,
     extract,
+    func,
     insert,
     select,
     update,
 )
 from sqlalchemy.engine import RowMapping
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from backend.core.config import EmbeddingSpec
-from backend.database.models import Document, DocumentChunk, Product
+from backend.database.models import Document, DocumentChunk, Product, ProductEmbedding, Store
 
 PRODUCT_TEXT_FIELDS = (
     "name",
@@ -38,6 +41,7 @@ def current_document_chunk(spec: EmbeddingSpec):
     return (
         DocumentChunk.embedding_model == spec.model,
         DocumentChunk.embedding_model_revision == spec.revision,
+        func.vector_dims(DocumentChunk.embedding) == spec.dimensions,
         metadata["source_version"].as_string() == cast(Document.version, Text),
         metadata["source_updated_at_us"].as_string()
         == cast(document_source_timestamp(), Text),
@@ -59,23 +63,32 @@ def reusable_document_embeddings(
         .where(
             Document.id == document_id, Document.store_id == store_id,
             DocumentChunk.embedding_model == spec.model, DocumentChunk.embedding_model_revision == spec.revision,
+            func.vector_dims(DocumentChunk.embedding) == spec.dimensions,
         )
     )
     return {content: list(embedding) for content, embedding in rows}
 
 
+def current_product_embedding(spec: EmbeddingSpec):
+    return (
+        ProductEmbedding.product_id == Product.id,
+        ProductEmbedding.embedding_model == spec.model,
+        ProductEmbedding.embedding_model_revision == spec.revision,
+        func.vector_dims(ProductEmbedding.embedding) == spec.dimensions,
+    )
+
+
 def products_for_indexing(
-    connection: Connection, store_id: UUID, after: UUID | None, limit: int,
+    connection: Connection, store_id: UUID, spec: EmbeddingSpec, after: UUID | None, limit: int,
     *, integration_id: UUID | None = None,
 ) -> list[RowMapping]:
     table = Product.__table__
     statement = select(
         Product.id,
         *(table.c[field] for field in PRODUCT_TEXT_FIELDS),
-        Product.content_hash,
-        Product.embedding_model,
-        Product.embedding_model_revision,
-        Product.embedding.is_not(None).label("has_embedding"),
+        ProductEmbedding.content_hash,
+    ).select_from(Product).outerjoin(
+        ProductEmbedding, and_(*current_product_embedding(spec)),
     ).where(Product.store_id == store_id, Product.active.is_(True))
     if integration_id is not None:
         statement = statement.where(Product.integration_id == integration_id)
@@ -96,8 +109,8 @@ def save_product_embedding(
     embedding: list[float],
 ) -> bool:
     table = Product.__table__
-    updated_id = connection.scalar(
-        update(Product)
+    product_id = connection.scalar(
+        select(Product.id)
         .where(
             Product.id == product["id"],
             Product.store_id == store_id,
@@ -107,16 +120,19 @@ def save_product_embedding(
                 for field in PRODUCT_TEXT_FIELDS
             ),
         )
-        .values(
-            indexed_text=indexed_text,
-            content_hash=content_hash,
-            embedding_model=spec.model,
-            embedding_model_revision=spec.revision,
-            embedding=embedding,
-        )
-        .returning(Product.id)
+        .with_for_update()
     )
-    return updated_id is not None
+    if product_id is None:
+        return False
+    statement = pg_insert(ProductEmbedding).values(
+        product_id=product_id, embedding_model=spec.model, embedding_model_revision=spec.revision,
+        indexed_text=indexed_text, content_hash=content_hash, embedding=embedding,
+    )
+    connection.execute(statement.on_conflict_do_update(
+        index_elements=ProductEmbedding.__table__.primary_key.columns,
+        set_={"indexed_text": indexed_text, "content_hash": content_hash, "embedding": embedding},
+    ))
+    return True
 
 
 def documents_for_indexing(
@@ -166,7 +182,11 @@ def replace_document_chunks(
 
     # Publicamos todos los fragmentos de la misma versión en una transacción.
     table = DocumentChunk.__table__
-    connection.execute(delete(table).where(table.c.document_id == document_id))
+    connection.execute(delete(table).where(
+        table.c.document_id == document_id,
+        table.c.embedding_model == spec.model,
+        table.c.embedding_model_revision == spec.revision,
+    ))
     if chunks:
         metadata = {
             "source_version": document["version"],
@@ -190,3 +210,24 @@ def replace_document_chunks(
             ],
         )
     return True
+
+
+def lock_embedding_profile(connection: Connection, store_id: UUID) -> str | None:
+    return connection.scalar(
+        select(Store.embedding_profile).where(Store.id == store_id, Store.active.is_(True)).with_for_update()
+    )
+
+
+def missing_embeddings(connection: Connection, store_id: UUID, spec: EmbeddingSpec) -> tuple[int, int]:
+    has_product_embedding = select(ProductEmbedding.product_id).where(*current_product_embedding(spec)).exists()
+    products = connection.scalar(select(func.count()).select_from(Product).where(
+        Product.store_id == store_id, Product.active.is_(True), ~has_product_embedding,
+    ))
+    documents = connection.scalar(select(func.count()).select_from(Document).where(
+        Document.store_id == store_id, Document.active.is_(True), ~has_current_document_chunks(spec),
+    ))
+    return products, documents
+
+
+def set_embedding_profile(connection: Connection, store_id: UUID, profile: str) -> None:
+    connection.execute(update(Store).where(Store.id == store_id).values(embedding_profile=profile))

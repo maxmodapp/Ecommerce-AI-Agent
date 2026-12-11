@@ -7,18 +7,23 @@ from uuid import UUID
 
 from backend.database.index_repository import (
     documents_for_indexing,
+    lock_embedding_profile,
+    missing_embeddings,
     products_for_indexing,
     replace_document_chunks,
     reusable_document_embeddings,
     save_product_embedding,
+    set_embedding_profile,
 )
-from backend.embeddings.e5 import Embedder, passage_input
+from backend.embeddings.base import Embedder, EmbeddingError
 from sqlalchemy import Engine
 from sqlalchemy.engine import RowMapping
 
 INDEX_BATCH_SIZE = 32
 DOCUMENT_CHUNK_SIZE = 320
 DOCUMENT_CHUNK_OVERLAP = 40
+API_DOCUMENT_CHUNK_SIZE = 1200
+API_DOCUMENT_CHUNK_OVERLAP = 160
 
 
 @dataclass
@@ -74,9 +79,19 @@ def product_search_text(product: Mapping[str, Any]) -> str:
 
 
 def document_chunks(content: str, embedder: Embedder) -> list[str]:
-    size = min(DOCUMENT_CHUNK_SIZE, embedder.passage_token_limit)
-    overlap = min(DOCUMENT_CHUNK_OVERLAP, size // 4)
-    offsets = embedder.token_offsets(content)
+    if embedder.token_offsets is not None and embedder.passage_token_limit is not None:
+        size = min(DOCUMENT_CHUNK_SIZE, embedder.passage_token_limit)
+        overlap = min(DOCUMENT_CHUNK_OVERLAP, size // 4)
+        return _split_document(content, embedder.token_offsets(content), size, overlap)
+    return _split_document(
+        content, [(index, index + 1) for index in range(len(content))],
+        API_DOCUMENT_CHUNK_SIZE, API_DOCUMENT_CHUNK_OVERLAP,
+    )
+
+
+def _split_document(
+    content: str, offsets: list[tuple[int, int]], size: int, overlap: int,
+) -> list[str]:
     starts = [start for start, _ in offsets]
     chunks = []
     start = 0
@@ -120,7 +135,7 @@ def index_products(
     while True:
         with engine.connect() as connection:
             products = products_for_indexing(
-                connection, store_id, after, INDEX_BATCH_SIZE, integration_id=integration_id,
+                connection, store_id, embedder.spec, after, INDEX_BATCH_SIZE, integration_id=integration_id,
             )
         if not products:
             return stats
@@ -132,14 +147,9 @@ def index_products(
                 stats.skipped += 1
                 continue
 
-            indexed_text = passage_input(text)
+            indexed_text = embedder.spec.passage_prefix + text
             digest = sha256(indexed_text.encode("utf-8")).hexdigest()
-            if (
-                product["has_embedding"]
-                and digest == product["content_hash"]
-                and embedder.spec.model == product["embedding_model"]
-                and embedder.spec.revision == product["embedding_model_revision"]
-            ):
+            if digest == product["content_hash"]:
                 stats.unchanged += 1
             else:
                 pending.append((product, text, indexed_text, digest))
@@ -197,3 +207,17 @@ def index_documents(
             else:
                 stats.skipped += 1
         after = documents[-1]["id"]
+
+
+def activate_embedding_profile(
+    engine: Engine, embedder: Embedder, *, store_id: UUID, profile: str,
+) -> None:
+    with engine.begin() as connection:
+        if lock_embedding_profile(connection, store_id) is None:
+            raise EmbeddingError("La tienda no existe o está inactiva.")
+        products, documents = missing_embeddings(connection, store_id, embedder.spec)
+        if products or documents:
+            raise EmbeddingError(
+                f"Reindexá la tienda antes de activar el perfil. Pendientes: {products} productos y {documents} documentos."
+            )
+        set_embedding_profile(connection, store_id, profile)

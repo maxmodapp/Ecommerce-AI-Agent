@@ -20,6 +20,7 @@ services:
       context: .
       args:
         CHAT_ENABLED: ${CHAT_ENABLED:-false}
+        LOCAL_EMBEDDINGS_ENABLED: ${LOCAL_EMBEDDINGS_ENABLED:-${CHAT_ENABLED:-false}}
     depends_on:
       db:
         condition: service_healthy
@@ -31,6 +32,9 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-}
       CHAT_ENABLED: ${CHAT_ENABLED:-false}
+      LOCAL_EMBEDDINGS_ENABLED: ${LOCAL_EMBEDDINGS_ENABLED:-${CHAT_ENABLED:-false}}
+      CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
       CHAT_STORE_PUBLIC_ID: ${CHAT_STORE_PUBLIC_ID:-tienda-demo}
       CHAT_WIDGET_ORIGIN: ${CHAT_WIDGET_ORIGIN:-http://localhost:3000}
       CHAT_SESSION_DAYS: ${CHAT_SESSION_DAYS:-7}

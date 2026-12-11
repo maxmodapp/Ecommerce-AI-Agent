@@ -7,7 +7,7 @@ from sqlalchemy import Connection, delete, insert, select, update
 from sqlalchemy.engine import RowMapping
 
 from backend.database.index_repository import PRODUCT_TEXT_FIELDS
-from backend.database.models import Product, ProductVariant
+from backend.database.models import Product, ProductEmbedding, ProductVariant
 from backend.schemas.catalog import CatalogProduct, CatalogVariant, OfferReference
 
 
@@ -72,10 +72,9 @@ def save_catalog_snapshot(
             product_id = old["id"]
             changed = any(old[key] != value for key, value in values.items())
             if changed:
-                if any(old[field] != values[field] for field in PRODUCT_TEXT_FIELDS):
-                    values.update(embedding=None, indexed_text=None, content_hash=None,
-                                  embedding_model=None, embedding_model_revision=None)
                 connection.execute(update(Product).where(Product.id == product_id).values(**values))
+                if any(old[field] != values[field] for field in PRODUCT_TEXT_FIELDS):
+                    connection.execute(delete(ProductEmbedding).where(ProductEmbedding.product_id == product_id))
 
         variants_changed = _sync_variants(connection, product_id, product.variants, old_variants[product_id])
         if old is not None and (changed or variants_changed):

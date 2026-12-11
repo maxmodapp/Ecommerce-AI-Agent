@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 from backend.services.indexing import (
+    activate_embedding_profile,
     document_chunks,
     index_documents,
     index_products,
@@ -18,12 +19,15 @@ from backend.database.search import (
 from sqlalchemy import Connection, insert, select, update
 
 from backend.core.config import EMBEDDING_DIMENSION, EmbeddingSpec, Settings
+from backend.embeddings.base import EmbeddingError
+from backend.embeddings.cloudflare import BGE_M3_SPEC
 from backend.database.connection import create_database_engine
 from backend.database.models import (
     Document,
     DocumentChunk,
     Integration,
     Product,
+    ProductEmbedding,
     ProductVariant,
     Store,
 )
@@ -207,7 +211,7 @@ def test_product_rag_indexes_incrementally_and_filters_one_variant(connection):
     assert index_products(engine, embedder, store_id=store_a).unchanged == 2
     assert index_products(engine, embedder, store_id=store_b).indexed == 1
     assert connection.scalar(
-        select(Product.indexed_text).where(Product.id == rain)
+        select(ProductEmbedding.indexed_text).where(ProductEmbedding.product_id == rain)
     ).startswith("passage: ")
 
     initial = search_products(
@@ -331,3 +335,61 @@ def test_document_rag_uses_only_current_chunks_from_the_requested_store(connecti
         update(Document).where(Document.id == original).values(active=False)
     )
     assert search_documents(engine, embedder, store_id=store_a, query="cambios") == []
+
+
+@pytest.mark.integration
+def test_can_prepare_retry_and_activate_a_second_embedding_profile(connection):
+    class AlternateEmbedder(FakeEmbedder):
+        spec = BGE_M3_SPEC
+        passage_token_limit = None
+        token_offsets = None
+        fail = True
+
+        def embed_query(self, text):
+            return [1.0] + [0.0] * (self.spec.dimensions - 1)
+
+        def embed_passages(self, texts):
+            if self.fail and any("plazo" in text for text in texts):
+                raise EmbeddingError("Proveedor no disponible.")
+            return super().embed_passages(texts)
+
+    engine = TestConnections(connection)
+    local = FakeEmbedder()
+    local.spec = Settings().embedding_spec
+    remote = AlternateEmbedder()
+    store = _store(connection, "Tienda A")
+    other = _store(connection, "Tienda B")
+    product = _product(connection, store, _integration(connection, store), "Remera")
+    _product(connection, other, _integration(connection, other), "Otra remera")
+    document = connection.scalar(insert(Document).values(
+        store_id=store, title="Cambios", content="El plazo de cambio es de quince días.", source_type="manual",
+    ).returning(Document.id))
+    index_products(engine, local, store_id=store)
+    index_products(engine, local, store_id=other)
+    index_documents(engine, local, store_id=store)
+
+    assert index_products(engine, remote, store_id=store).indexed == 1
+    with pytest.raises(EmbeddingError, match="Proveedor no disponible"):
+        index_documents(engine, remote, store_id=store)
+    with pytest.raises(EmbeddingError, match="0 productos y 1 documentos"):
+        activate_embedding_profile(engine, remote, store_id=store, profile="cloudflare-bge-m3")
+    assert connection.scalar(select(Store.embedding_profile).where(Store.id == store)) == "e5-local"
+    assert [x.id for x in search_products(engine, local, store_id=store, query="remera", max_distance=1)] == [product]
+    assert [x.document_id for x in search_documents(engine, local, store_id=store, query="cambio")] == [document]
+
+    remote.fail = False
+    assert index_products(engine, remote, store_id=store).unchanged == 1
+    assert index_documents(engine, remote, store_id=store).indexed == 1
+    activate_embedding_profile(engine, remote, store_id=store, profile="cloudflare-bge-m3")
+    assert dict(connection.execute(select(Store.id, Store.embedding_profile).where(
+        Store.id.in_((store, other)),
+    )).all()) == {store: "cloudflare-bge-m3", other: "e5-local"}
+    assert [x.id for x in search_products(engine, remote, store_id=store, query="remera", max_distance=1)] == [product]
+    assert [x.document_id for x in search_documents(
+        engine, remote, store_id=store, query="cambio", max_distance=1,
+    )] == [document]
+    assert search_products(engine, remote, store_id=other, query="remera") == []
+    activate_embedding_profile(engine, local, store_id=store, profile="e5-local")
+    assert [x.document_id for x in search_documents(
+        engine, local, store_id=store, query="cambio", max_distance=1,
+    )] == [document]

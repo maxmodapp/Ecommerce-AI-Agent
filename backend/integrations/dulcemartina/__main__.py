@@ -3,10 +3,10 @@ import argparse
 import httpx
 from sqlalchemy.exc import SQLAlchemyError
 
-from backend.core.config import Settings
+from backend.core.config import DEFAULT_EMBEDDING_PROFILE, Settings
 from backend.database.connection import create_database_engine
 from backend.database.integrations import active_integration_ids, configure_catalog_source
-from backend.embeddings.e5 import E5Embedder
+from backend.embeddings import EMBEDDING_PROFILES, Embedders
 from backend.integrations.base import CatalogError, PolicySourceError
 from backend.integrations.dulcemartina.client import origin
 from backend.services.catalog_sync import sync_catalog
@@ -22,16 +22,19 @@ def main() -> None:
     parser.add_argument("--policies", action="store_true", help="Importá las políticas de una instalación existente")
     parser.add_argument("--base-url", help="Origen de DulceMartina accesible desde el agente")
     parser.add_argument("--public-url", help="Origen que el comprador usa para abrir la tienda")
+    parser.add_argument("--new-store-profile", choices=EMBEDDING_PROFILES, help="Perfil inicial al crear una tienda.")
     args = parser.parse_args()
-    if args.policies and (args.base_url is not None or args.public_url is not None):
+    if args.policies and any(
+        value is not None for value in (args.base_url, args.public_url, args.new_store_profile)
+    ):
         parser.error("--policies usa una instalación existente. Indicá el comercio con --store.")
     if not args.policies and args.base_url is None:
         parser.error("Indicá --base-url para sincronizar el catálogo.")
 
     settings = Settings()
     engine = create_database_engine(settings)
+    embedders = Embedders(settings)
     try:
-        embedder = E5Embedder(settings.embedding_spec)
         if args.policies:
             with engine.connect() as connection:
                 installations = active_integration_ids(
@@ -40,7 +43,7 @@ def main() -> None:
             if len(installations) != 1:
                 raise PolicySourceError("El comercio debe tener una instalación activa de DulceMartina.")
             with httpx.Client(timeout=httpx.Timeout(10.0, connect=3.0)) as http:
-                policies = sync_policies(engine, embedder, http, integration_id=installations[0])
+                policies = sync_policies(engine, embedders.get, http, integration_id=installations[0])
             print(f"Políticas de {args.store}: {policies.indexed} indexadas, {policies.unchanged} sin cambios.")
             print(f"Embeddings generados: {policies.generated}, reutilizados: {policies.reused}.")
             return
@@ -51,14 +54,16 @@ def main() -> None:
             integration_id = configure_catalog_source(
                 connection, store_public_id=args.store, name="DulceMartina", platform="dulcemartina",
                 base_url=base_url, public_url=public_url, currency="ARS", default_agent_config=DEFAULT_AGENT_CONFIG,
+                default_embedding_profile=args.new_store_profile or DEFAULT_EMBEDDING_PROFILE,
             )
         with httpx.Client(timeout=httpx.Timeout(10.0, connect=3.0)) as http:
-            result = sync_catalog(engine, embedder, http, integration_id=integration_id)
+            result = sync_catalog(engine, embedders.get, http, integration_id=integration_id)
     except (CatalogError, PolicySourceError, ValueError) as error:
         parser.exit(1, f"{error}\n")
     except SQLAlchemyError as error:
         parser.exit(1, f"Falló PostgreSQL durante la sincronización ({type(error).__name__}).\n")
     finally:
+        embedders.close()
         engine.dispose()
 
     print(f"Sincronización {result.job_id} para {args.store}")

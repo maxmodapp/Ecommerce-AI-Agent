@@ -24,7 +24,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from backend.core.config import EMBEDDING_DIMENSION
+from backend.core.config import DEFAULT_EMBEDDING_PROFILE
 
 
 class Base(DeclarativeBase):
@@ -69,6 +69,7 @@ class Store(Timestamped, Base):
     agent_config: Mapped[dict[str, Any]] = mapped_column(
         JSONB, server_default=text("'{}'")
     )
+    embedding_profile: Mapped[str] = mapped_column(Text, server_default=DEFAULT_EMBEDDING_PROFILE)
     active: Mapped[bool] = mapped_column(server_default=true())
     agent_enabled: Mapped[bool] = mapped_column(server_default=false())
 
@@ -100,11 +101,6 @@ class Product(Timestamped, Base):
         ),
         UniqueConstraint("integration_id", "external_product_id"),
         Index(None, "store_id", "integration_id"),
-        CheckConstraint(
-            "embedding IS NULL OR (indexed_text IS NOT NULL AND content_hash IS NOT NULL "
-            "AND embedding_model IS NOT NULL AND embedding_model_revision IS NOT NULL)",
-            name="embedding_provenance",
-        ),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -129,11 +125,17 @@ class Product(Timestamped, Base):
     external_updated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
-    indexed_text: Mapped[str | None] = mapped_column(Text)
-    content_hash: Mapped[str | None] = mapped_column(Text)
-    embedding_model: Mapped[str | None] = mapped_column(Text)
-    embedding_model_revision: Mapped[str | None] = mapped_column(Text)
-    embedding: Mapped[Any | None] = mapped_column(Vector(EMBEDDING_DIMENSION))
+
+
+class ProductEmbedding(Base):
+    __tablename__ = "product_embeddings"
+
+    product_id: Mapped[UUID] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), primary_key=True)
+    embedding_model: Mapped[str] = mapped_column(Text, primary_key=True)
+    embedding_model_revision: Mapped[str] = mapped_column(Text, primary_key=True)
+    indexed_text: Mapped[str] = mapped_column(Text)
+    content_hash: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[Any] = mapped_column(Vector())
 
 
 class ProductVariant(Timestamped, Base):
@@ -191,7 +193,8 @@ class Document(Timestamped, Base):
 class DocumentChunk(Base):
     __tablename__ = "document_chunks"
     __table_args__ = (
-        UniqueConstraint("document_id", "chunk_index"),
+        UniqueConstraint("document_id", "embedding_model", "embedding_model_revision", "chunk_index",
+                         name="uq_document_chunks_model_position"),
         CheckConstraint("chunk_index >= 0", name="chunk_index_nonnegative"),
     )
 
@@ -203,7 +206,7 @@ class DocumentChunk(Base):
     )
     content: Mapped[str] = mapped_column(Text)
     chunk_index: Mapped[int]
-    embedding: Mapped[Any] = mapped_column(Vector(EMBEDDING_DIMENSION))
+    embedding: Mapped[Any] = mapped_column(Vector())
     embedding_model: Mapped[str] = mapped_column(Text)
     embedding_model_revision: Mapped[str] = mapped_column(Text)
     chunk_metadata: Mapped[dict[str, Any]] = mapped_column(

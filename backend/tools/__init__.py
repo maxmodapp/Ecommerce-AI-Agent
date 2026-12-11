@@ -4,7 +4,7 @@ from uuid import UUID
 
 from sqlalchemy import Engine
 
-from backend.embeddings.e5 import Embedder
+from backend.embeddings.base import Embedder
 from backend.schemas.catalog import AvailabilityLookup as AvailabilityLookup
 from backend.schemas.catalog import AvailabilityUnavailable as AvailabilityUnavailable
 from backend.schemas.catalog import VariantAvailability as VariantAvailability

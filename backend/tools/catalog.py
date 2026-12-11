@@ -15,6 +15,7 @@ from backend.database.search import (
     find_variant_origins,
 )
 from backend.rag.search import search_products as retrieve_products
+from backend.embeddings.base import EmbeddingError
 from backend.tools import AvailabilityUnavailable, ToolContext, VariantAvailability
 
 
@@ -61,7 +62,7 @@ def search_products(
             query=query,
             filters=ProductFilters(**filters.model_dump()) if filters else None,
         )
-    except SQLAlchemyError:
+    except (EmbeddingError, SQLAlchemyError):
         return {"status": "error", "products": []}
 
     return {

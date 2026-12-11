@@ -17,7 +17,7 @@ from backend.api.health import router as health_router
 from backend.core.config import Settings
 from backend.database.connection import create_database_engine
 from backend.database.conversations import purge_expired_chat
-from backend.embeddings.e5 import E5Embedder
+from backend.embeddings import Embedders
 from backend.services.availability import availability_for_store
 from backend.services.chat import ChatError, ChatService
 from backend.tools import ToolContext
@@ -47,18 +47,19 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     application.state.database_engine = database_engine
     application.state.chat_service = None
     maintenance = None
+    embedders = Embedders(settings)
     try:
         if settings.chat_enabled:
             model = create_gemini_model(settings)
             agent = build_agent(model)
-            embedder = E5Embedder(settings.embedding_spec)
 
             def chat_context(store):
                 return ToolContext(
-                    engine=database_engine, embedder=embedder, store_id=store.id,
+                    engine=database_engine, embedder=embedders.get(store.embedding_profile), store_id=store.id,
                     availability_lookup=availability_for_store(database_engine, store.id),
                     agent_config=store.agent_config,
                 )
+
             def run_chat(question, store, history):
                 return run_turn(agent, question, chat_context(store), history)["messages"]
 
@@ -79,6 +80,7 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             maintenance.cancel()
             with suppress(asyncio.CancelledError):
                 await maintenance
+        embedders.close()
         database_engine.dispose()
 
 

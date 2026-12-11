@@ -18,7 +18,8 @@ from sqlalchemy.orm import Session
 from backend.core.config import Settings
 from backend.database.connection import create_database_engine
 from backend.database.integrations import find_active_store
-from backend.embeddings.e5 import E5Embedder
+from backend.embeddings import Embedders
+from backend.embeddings.base import EmbeddingError
 from backend.services.availability import availability_for_store
 from backend.tools import ToolContext
 from backend.tools.catalog import (
@@ -219,19 +220,17 @@ def main() -> None:
         if store is None:
             parser.error("El comercio indicado no existe o está inactivo.")
 
-        embedder = E5Embedder(settings.embedding_spec)
-        result = run_turn(
-            build_agent(model),
-            pregunta,
-            ToolContext(
-                engine=engine, embedder=embedder, store_id=store.id,
-                availability_lookup=availability_for_store(engine, store.id), agent_config=store.agent_config,
-            ),
-        )
-    except ModuleNotFoundError as error:
-        if error.name != "sentence_transformers":
-            raise
-        parser.error("Ejecutá el agente con uv run --locked --extra embeddings.")
+        with Embedders(settings) as embedders:
+            result = run_turn(
+                build_agent(model),
+                pregunta,
+                ToolContext(
+                    engine=engine, embedder=embedders.get(store.embedding_profile), store_id=store.id,
+                    availability_lookup=availability_for_store(engine, store.id), agent_config=store.agent_config,
+                ),
+            )
+    except EmbeddingError as error:
+        parser.exit(1, f"{error}\n")
     except (ModelError, ChatGoogleGenerativeAIError) as error:
         parser.exit(1, f"{_gemini_error_message(error)}\n")
     finally:

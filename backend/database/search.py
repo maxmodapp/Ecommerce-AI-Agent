@@ -4,15 +4,16 @@ from typing import Annotated, Any, Self
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
-from sqlalchemy import Connection, and_, func, select
+from sqlalchemy import Connection, and_, case, func, select
 from sqlalchemy.engine import RowMapping
 
 from backend.core.config import EmbeddingSpec
-from backend.database.index_repository import current_document_chunk
+from backend.database.index_repository import current_document_chunk, current_product_embedding
 from backend.database.models import (
     Document,
     DocumentChunk,
     Product,
+    ProductEmbedding,
     ProductVariant,
     Store,
 )
@@ -211,19 +212,20 @@ def find_products(
     limit: int,
     max_distance: float | None,
 ) -> list[ProductMatch]:
-    distance = Product.embedding.cosine_distance(vector).label("distance")
+    matching_embedding = and_(*current_product_embedding(spec))
+    # Protect the distance expression even if a filter is evaluated before the join.
+    distance = case((matching_embedding, ProductEmbedding.embedding.cosine_distance(vector))).label("distance")
     variant_filters = _variant_filters(filters)
     variant_join = and_(ProductVariant.product_id == Product.id, *variant_filters)
     candidates = (
         select(Product.id, distance)
+        .select_from(Product)
+        .join(ProductEmbedding, matching_embedding)
         .join(Store, Store.id == Product.store_id)
         .where(
             Product.store_id == store_id,
             Store.active.is_(True),
             Product.active.is_(True),
-            Product.embedding.is_not(None),
-            Product.embedding_model == spec.model,
-            Product.embedding_model_revision == spec.revision,
         )
     )
     if filters.brand is not None:
@@ -267,7 +269,8 @@ def find_documents(
     limit: int,
     max_distance: float | None,
 ) -> list[DocumentMatch]:
-    distance = DocumentChunk.embedding.cosine_distance(vector).label("distance")
+    matching_chunk = current_document_chunk(spec)
+    distance = case((and_(*matching_chunk), DocumentChunk.embedding.cosine_distance(vector))).label("distance")
     statement = (
         select(
             DocumentChunk.id,
@@ -284,7 +287,7 @@ def find_documents(
             Document.store_id == store_id,
             Store.active.is_(True),
             Document.active.is_(True),
-            *current_document_chunk(spec),
+            *matching_chunk,
         )
     )
     if max_distance is not None:

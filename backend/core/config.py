@@ -6,12 +6,15 @@ from sqlalchemy import URL
 
 
 EMBEDDING_DIMENSION = 384
+DEFAULT_EMBEDDING_PROFILE = "e5-local"
 
 
 @dataclass(frozen=True)
 class EmbeddingSpec:
     model: str
     revision: str
+    dimensions: int = EMBEDDING_DIMENSION
+    passage_prefix: str = "passage: "
 
 
 class Settings(BaseSettings):
@@ -33,6 +36,9 @@ class Settings(BaseSettings):
 
     embedding_model: str = "intfloat/multilingual-e5-small"
     embedding_model_revision: str = "fd1525a9fd15316a2d503bf26ab031a61d056e98"
+    local_embeddings_enabled: bool = True
+    cloudflare_account_id: str | None = None
+    cloudflare_api_token: SecretStr | None = None
 
     @property
     def embedding_spec(self) -> EmbeddingSpec:

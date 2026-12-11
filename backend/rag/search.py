@@ -9,7 +9,7 @@ from backend.database.search import (
     find_documents,
     find_products,
 )
-from backend.embeddings.e5 import Embedder
+from backend.embeddings.base import Embedder
 
 
 def _query_vector(
