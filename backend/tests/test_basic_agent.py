@@ -11,7 +11,8 @@ from langchain_core.outputs import ChatGenerationChunk
 from langchain_google_genai.chat_models import GoogleAPIError, GoogleRateLimitError
 
 from backend.agents.basic import AgentUpdate, _SYSTEM_PROMPT, _gemini_error_message, build_agent, run_turn, stream_turn
-from backend.database.search import DocumentMatch, ProductDetails, ProductMatch
+from backend.database.search import DocumentMatch, ProductDetails, ProductMatch, VariantOrigin
+from backend.schemas.catalog import ProductCard
 from backend.tools import ToolContext, VariantAvailability
 from backend.tools import catalog, policies
 
@@ -26,12 +27,16 @@ class ReadEngine:
         return nullcontext()
 
 
+def _reply(text):
+    return json.dumps({"blocks": [{"type": "text", "text": text, "product_id": None}], "additional_product_ids": []})
+
+
 def _run_calls(calls, context):
     model = FakeToolCallingModel(
         messages=iter(
             [
                 AIMessage(content="", tool_calls=calls),
-                AIMessage(content="Consulta completada."),
+                AIMessage(content=_reply("Consulta completada.")),
             ]
         )
     )
@@ -46,11 +51,11 @@ def _run_calls(calls, context):
 
 
 def test_agent_can_answer_a_greeting_directly():
-    model = FakeToolCallingModel(messages=iter([AIMessage(content="¡Hola!")]))
+    model = FakeToolCallingModel(messages=iter([AIMessage(content=_reply("¡Hola!"))]))
     result = build_agent(model).invoke({"messages": [HumanMessage(content="Hola")]})
 
     assert not any(isinstance(message, ToolMessage) for message in result["messages"])
-    assert result["messages"][-1].text == "¡Hola!"
+    assert result["structured_response"].blocks[0].text == "¡Hola!"
 
 
 def test_agent_uses_only_the_current_stores_profile(monkeypatch):
@@ -62,7 +67,7 @@ def test_agent_uses_only_the_current_stores_profile(monkeypatch):
         return generate(self, messages, *args, **kwargs)
 
     monkeypatch.setattr(FakeToolCallingModel, "_generate", capture_prompt)
-    model = FakeToolCallingModel(messages=iter(["Hola", "Hola", "Hola"]))
+    model = FakeToolCallingModel(messages=iter([_reply("Hola")] * 3))
     agent = build_agent(model)
     for profile in (
         {"store_description": "DulceMartina es una tienda de ropa.", "response_style": " "},
@@ -87,9 +92,11 @@ def test_agent_stream_separates_tool_calls_from_visible_text(monkeypatch):
             if any(isinstance(message, ToolMessage) for message in messages):
                 yield ChatGenerationChunk(message=AIMessageChunk(content=[
                     {"type": "reasoning", "reasoning": "Texto interno"},
-                    {"type": "text", "text": "No encontré "},
+                    {"type": "text", "text": '{"blocks":[{"type":"text","text":"No encontré '},
                 ]))
-                yield ChatGenerationChunk(message=AIMessageChunk(content="remeras."))
+                yield ChatGenerationChunk(message=AIMessageChunk(
+                    content='remeras.","product_id":null}],"additional_product_ids":[]}'
+                ))
             else:
                 yield ChatGenerationChunk(message=AIMessageChunk(content="Voy a buscar."))
                 yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[{
@@ -111,7 +118,7 @@ def test_agent_stream_separates_tool_calls_from_visible_text(monkeypatch):
         AgentUpdate("delta", "remeras."),
     ]
     assert isinstance(events[-1][-2], ToolMessage)
-    assert events[-1][-1].text == "No encontré remeras."
+    assert json.loads(events[-1][-1].text)["blocks"][0]["text"] == "No encontré remeras."
 
 
 def test_agent_can_search_products_and_policies_in_one_turn(monkeypatch):
@@ -205,13 +212,14 @@ def test_agent_can_search_products_and_policies_in_one_turn(monkeypatch):
 def test_availability_batches_scoped_variants_and_applies_live_filters(monkeypatch):
     matching, expensive, unknown = uuid4(), uuid4(), uuid4()
     store_id, integration_id = uuid4(), uuid4()
+    product = ProductCard(id=uuid4(), name="Remera", description=None, product_url=None, images=[])
 
     def find_origins(connection, *, store_id, variant_ids):
         assert store_id == context.store_id
         assert variant_ids == [matching, expensive, unknown]
         return {
-            matching: (integration_id, "v1", "ARS"),
-            expensive: (integration_id, "v2", "ARS"),
+            matching: VariantOrigin(integration_id, "v1", "ARS", product),
+            expensive: VariantOrigin(integration_id, "v2", "ARS", product),
         }
 
     def lookup(store, integration, external_variant_ids):
@@ -262,6 +270,7 @@ def test_availability_batches_scoped_variants_and_applies_live_filters(monkeypat
         "not_found",
     ]
     assert [item["matches_filters"] for item in result["variants"][:2]] == [True, False]
+    assert [item["product_id"] for item in result["variants"][:2]] == [str(product.id)] * 2
 
 
 def test_product_availability_resolves_all_variants_for_a_follow_up(monkeypatch):

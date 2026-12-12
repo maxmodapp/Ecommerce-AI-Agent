@@ -12,9 +12,12 @@ type Product = {
   images: string[]
 }
 
+type ReplyBlock = { type: 'text' | 'product'; text: string; product_id: string | null }
+
 type Attachments = {
   products: Product[]
   sources: { title: string; source_url: string | null }[]
+  blocks?: ReplyBlock[]
 }
 
 type ChatReply = Attachments & { answer: string }
@@ -102,16 +105,30 @@ function ProductCard({ product }: { product: Product }) {
 
 function MessageItem({ message }: { message: Message }) {
   if (message.role === 'user') return <p className="question">{message.content}</p>
+  const productsById = new Map(message.products.map((product) => [product.id, product]))
+  const blocks = message.blocks?.map((block) => {
+    const product = block.type === 'product' && block.product_id
+      ? productsById.get(block.product_id)
+      : undefined
+    if (product) productsById.delete(product.id)
+    return { text: block.text, product }
+  }) ?? [{ text: message.content, product: undefined }]
+  const alternatives = [...productsById.values()]
   return (
     <article className="reply">
-      <div className="answer">
-        <Markdown skipHtml allowedElements={answerElements} unwrapDisallowed>
-          {message.content}
-        </Markdown>
-      </div>
-      {!!message.products.length && (
+      {blocks.map(({ text, product }, index) => (
+        <div className="reply-block" key={index}>
+          <div className="answer">
+            <Markdown skipHtml allowedElements={answerElements} unwrapDisallowed>{text}</Markdown>
+          </div>
+          {product && <ul className="products" aria-label="Producto mencionado">
+            <ProductCard product={product} />
+          </ul>}
+        </div>
+      ))}
+      {!!alternatives.length && (
         <ul className="products" aria-label="Productos encontrados">
-          {message.products.map((product) => <ProductCard key={product.id} product={product} />)}
+          {alternatives.map((product) => <ProductCard key={product.id} product={product} />)}
         </ul>
       )}
       {!!message.sources.length && (
@@ -251,7 +268,7 @@ function Widget() {
       setHistory((current) => [
         ...current,
         { id: message.id, role: 'user', content: text, products: [], sources: [] },
-        { id: `${message.id}:reply`, role: 'assistant', content: reply.answer, products: reply.products, sources: reply.sources },
+        { id: `${message.id}:reply`, role: 'assistant', content: reply.answer, products: reply.products, sources: reply.sources, blocks: reply.blocks },
       ])
       outgoing.current = null
     } catch (failure) {

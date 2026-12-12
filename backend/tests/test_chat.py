@@ -51,6 +51,34 @@ def test_chat_returns_images_and_links_from_catalog(tool_name):
     }
 
 
+def test_structured_reply_keeps_inline_order_and_only_selected_alternatives():
+    def card(name):
+        return {"id": str(uuid4()), "name": name, "description": None, "product_url": None, "images": []}
+
+    extra, second, first, unrelated, stock_card = map(card, ["Calza", "Remera", "Short", "Pijama", "Medias"])
+    missing_id = str(uuid4())
+    search = tool_result("search_products", {"status": "ok", "products": [extra, second, first, unrelated]})
+    availability = tool_result("get_product_availability", {"status": "ok", "variants": []})
+    availability.artifact = [stock_card]
+    blocks = [
+        {"type": "text", "text": "Estas son las opciones.", "product_id": None},
+        {"type": "product", "text": "Es liviano.", "product_id": first["id"]},
+        {"type": "product", "text": "Tiene mangas cortas.", "product_id": second["id"]},
+        {"type": "product", "text": "Encontré stock.", "product_id": stock_card["id"]},
+        {"type": "product", "text": "También hay otro color.", "product_id": first["id"]},
+        {"type": "product", "text": "No pude confirmar más opciones.", "product_id": missing_id},
+    ]
+    reply = format_response([search, availability, AIMessage(content=json.dumps({
+        "blocks": blocks, "additional_product_ids": [second["id"], missing_id, extra["id"]],
+    }))])
+
+    assert [item.name for item in reply.products] == ["Short", "Remera", "Medias", "Calza"]
+    assert [block.product_id for block in reply.blocks] == [
+        None, first["id"], second["id"], stock_card["id"], None, None,
+    ]
+    assert reply.answer == "\n\n".join(block["text"] for block in blocks)
+
+
 def test_chat_validates_input_and_reports_when_disabled(monkeypatch):
     client = TestClient(app)
     ids = {"conversation_id": str(uuid4()), "client_message_id": str(uuid4())}
@@ -256,7 +284,10 @@ def test_stream_sends_progress_and_persists_the_final_reply_before_replay(chat_s
         yield AgentUpdate("delta", "Encontré ")
         yield AgentUpdate("delta", "una remera.")
         yield [tool_result("search_products", {"status": "ok", "products": [product]}),
-               AIMessage(content="Encontré una remera.")]
+               AIMessage(content=json.dumps({
+                   "blocks": [{"type": "product", "text": "Encontré una remera.", "product_id": product["id"]}],
+                   "additional_product_ids": [],
+               }))]
 
     monkeypatch.setattr(service, "stream_chat", stream)
     response = client.post("/api/v1/chat", headers=headers, json=request)
@@ -266,10 +297,15 @@ def test_stream_sends_progress_and_persists_the_final_reply_before_replay(chat_s
     assert [event[0] for event in events] == ["event: status", "event: status", "event: delta", "event: delta", "event: done"]
     assert json.loads(events[2][1].removeprefix("data: ")) == "Encontré "
     reply = json.loads(events[-1][1].removeprefix("data: "))
-    assert reply == {"answer": "Encontré una remera.", "products": [product], "sources": []}
+    assert reply == {
+        "answer": "Encontré una remera.", "products": [product], "sources": [],
+        "blocks": [{"type": "product", "text": "Encontré una remera.", "product_id": product["id"]}],
+    }
 
     assert client.post("/api/v1/chat", json=request).json() == reply
     assert client.post("/api/v1/chat", headers=headers, json=request).text == "\n".join(events[-1]) + "\n\n"
+    resumed = client.post("/api/v1/conversations/resume", json={"store_public_id": public_id}).json()
+    assert resumed["messages"][-1]["blocks"] == reply["blocks"]
     assert calls == [request["message"]]
 
 

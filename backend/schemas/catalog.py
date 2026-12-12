@@ -6,6 +6,14 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue
 
 
+class ProductCard(BaseModel):
+    id: UUID
+    name: str
+    description: str | None
+    product_url: str | None
+    images: list[str]
+
+
 class CatalogVariant(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

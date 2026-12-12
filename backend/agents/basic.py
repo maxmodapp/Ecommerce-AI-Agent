@@ -9,12 +9,15 @@ from typing import Literal
 from google.genai import types
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelRequest, dynamic_prompt
+from langchain.agents.structured_output import ProviderStrategy
 from langchain.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from langchain_core.exceptions import ModelError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError
+from pydantic import BaseModel
+from pydantic_core import from_json
 from sqlalchemy.orm import Session
 
 from backend.core.config import Settings
@@ -45,7 +48,23 @@ Si hay requisitos de precio o stock, incluilos en esa llamada
 y ofrecé como válidas solo las variantes verificadas que cumplan todos los requisitos.
 Para políticas y preguntas frecuentes, usá search_policies y basá la respuesta en sus fuentes.
 Si una búsqueda está vacía, decí qué buscaste. Si falló o no pudo verificar un dato, explicalo.
+Devolvé bloques en el orden en que debe leerse la respuesta. Usá text con product_id null para texto
+general. Usá product para vincular una explicación con su tarjeta, usando el ID del producto
+presente en los resultados de este turno. Esto incluye recomendaciones, detalles y disponibilidad.
+En additional_product_ids incluí solo alternativas pertinentes de search_products que no tengan
+su propio bloque. Si no hay alternativas, usá una lista vacía. No completes una cantidad fija.
 """
+
+
+class ReplyBlock(BaseModel):
+    type: Literal["text", "product"]
+    text: str
+    product_id: str | None
+
+
+class ShoppingReply(BaseModel):
+    blocks: list[ReplyBlock]
+    additional_product_ids: list[str]
 
 
 @dynamic_prompt
@@ -81,6 +100,7 @@ def build_agent(model: BaseChatModel):
         ],
         context_schema=ToolContext,
         middleware=[store_prompt],
+        response_format=ProviderStrategy(ShoppingReply),
     )
 
 
@@ -113,11 +133,30 @@ class AgentUpdate:
     data: str
 
 
+def _partial_answer(content: str) -> str:
+    start = content.lstrip()
+    if not start:
+        return ""
+    if not start.startswith("{"):
+        return content
+    try:
+        blocks = from_json(start, allow_partial="trailing-strings").get("blocks")
+    except ValueError:
+        return ""
+    if not isinstance(blocks, list):
+        return ""
+    return "\n\n".join(
+        block["text"] for block in blocks
+        if isinstance(block, dict) and isinstance(block.get("text"), str) and block["text"]
+    )
+
+
 async def stream_turn(
     agent, question: str, context: ToolContext, history: Sequence[BaseMessage] = (),
 ) -> AsyncGenerator[AgentUpdate | list[BaseMessage], None]:
     messages: list[BaseMessage] = []
     using_tools = False
+    content = shown = ""
     async with aclosing(agent.astream(
         {"messages": [*history, HumanMessage(content=question)]},
         config={"recursion_limit": 8}, context=context, stream_mode=["messages", "values"], version="v2",
@@ -129,7 +168,11 @@ async def stream_turn(
                     continue
                 if not (message.tool_call_chunks or message.tool_calls or message.invalid_tool_calls):
                     if not using_tools and message.text:
-                        yield AgentUpdate("delta", message.text)
+                        content += message.text
+                        answer = _partial_answer(content)
+                        if answer.startswith(shown) and len(answer) > len(shown):
+                            yield AgentUpdate("delta", answer[len(shown):])
+                            shown = answer
                     continue
             else:
                 messages = chunk["data"]["messages"]
@@ -140,6 +183,7 @@ async def stream_turn(
                     continue
             if not using_tools:
                 using_tools = True
+                content = shown = ""
                 yield AgentUpdate("status", "tools")
     yield messages
 
@@ -242,7 +286,7 @@ def main() -> None:
         elif isinstance(message, ToolMessage):
             print(f"Resultado de la herramienta {message.content}")
 
-    print(result["messages"][-1].text)
+    print("\n\n".join(block.text for block in result["structured_response"].blocks))
 
 
 if __name__ == "__main__":

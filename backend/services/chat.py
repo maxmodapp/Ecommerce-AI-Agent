@@ -10,11 +10,11 @@ from uuid import UUID, uuid4
 
 from anyio import to_thread
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
-from backend.agents.basic import AgentUpdate
+from backend.agents.basic import AgentUpdate, ReplyBlock, ShoppingReply
 from backend.core.config import Settings
 from backend.database.conversations import (
     completed_turns, create_widget_conversation, current_conversation, find_chat_session, find_client_message,
@@ -24,9 +24,11 @@ from backend.database.conversations import (
 from backend.database.integrations import find_active_store, find_integration, find_store_by_id
 from backend.database.models import ChatSession, Message, Store
 from backend.integrations import CustomerIdentityVerifier, VerifiedCustomer
+from backend.schemas.catalog import ProductCard
 
 
 HISTORY_TOKEN_LIMIT = 2_000
+MAX_REPLY_PRODUCTS = 5
 TURN_LEASE = timedelta(minutes=5)
 
 
@@ -34,14 +36,6 @@ class ChatError(Exception):
     def __init__(self, status: int, detail: str):
         super().__init__(detail)
         self.status = status
-
-
-class ProductCard(BaseModel):
-    id: UUID
-    name: str
-    description: str | None
-    product_url: str | None
-    images: list[str]
 
 
 class PolicySource(BaseModel):
@@ -53,6 +47,7 @@ class ChatResponse(BaseModel):
     answer: str
     products: list[ProductCard]
     sources: list[PolicySource]
+    blocks: list[ReplyBlock] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class HistoryMessage(BaseModel):
@@ -62,6 +57,7 @@ class HistoryMessage(BaseModel):
     content: str
     products: list[ProductCard]
     sources: list[PolicySource]
+    blocks: list[ReplyBlock] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ResumedConversation(BaseModel):
@@ -75,6 +71,7 @@ def history_page(db: Session, conversation_id: UUID, before: int | None = None) 
     messages = [HistoryMessage(
         id=row.id, sequence=row.sequence, role=row.role, content=row.content,
         products=row.message_metadata.get("products", []), sources=row.message_metadata.get("sources", []),
+        blocks=row.message_metadata.get("blocks"),
     ) for row in rows]
     return ResumedConversation(conversation_id=conversation_id, messages=messages, has_older=has_older)
 
@@ -83,10 +80,16 @@ def format_response(messages: Sequence[BaseMessage]) -> ChatResponse:
     if not messages or not isinstance(messages[-1], AIMessage) or not messages[-1].text.strip():
         raise ChatError(502, "El asistente no generó una respuesta.")
 
-    products: dict[UUID, ProductCard] = {}
+    products: dict[str, ProductCard] = {}
+    search_ids: set[str] = set()
     sources: dict[tuple[str, str | None], PolicySource] = {}
     for message in messages:
         if not isinstance(message, ToolMessage) or message.status == "error":
+            continue
+        if message.name == "get_product_availability":
+            for entry in message.artifact or []:
+                product = ProductCard.model_validate(entry)
+                products[str(product.id)] = product
             continue
         if message.name not in {"search_products", "get_product_details", "search_policies"}:
             continue
@@ -102,10 +105,38 @@ def format_response(messages: Sequence[BaseMessage]) -> ChatResponse:
             entries = data["products"] if message.name == "search_products" else [data["product"]]
             for entry in entries:
                 product = ProductCard.model_validate(entry)
-                products[product.id] = product
+                product_id = str(product.id)
+                products[product_id] = product
+                if message.name == "search_products":
+                    search_ids.add(product_id)
 
-    return ChatResponse(answer=messages[-1].text, products=list(products.values()),
-                        sources=list(sources.values()))
+    answer = messages[-1].text
+    if not answer.lstrip().startswith("{"):
+        return ChatResponse(answer=answer, products=list(products.values()), sources=list(sources.values()))
+
+    structured = ShoppingReply.model_validate_json(answer)
+    shown: dict[str, ProductCard] = {}
+    blocks: list[ReplyBlock] = []
+    for block in structured.blocks:
+        if not block.text.strip():
+            continue
+        product_id = block.product_id if block.type == "product" else None
+        if product_id in products and product_id not in shown and len(shown) < MAX_REPLY_PRODUCTS:
+            shown[product_id] = products[product_id]
+            blocks.append(block)
+        else:
+            blocks.append(ReplyBlock(type="text", text=block.text, product_id=None))
+    for product_id in structured.additional_product_ids:
+        if len(shown) == MAX_REPLY_PRODUCTS:
+            break
+        if product_id in search_ids:
+            shown.setdefault(product_id, products[product_id])
+    if not blocks:
+        raise ChatError(502, "El asistente no generó una respuesta.")
+    return ChatResponse(
+        answer="\n\n".join(block.text for block in blocks),
+        products=list(shown.values()), sources=list(sources.values()), blocks=blocks,
+    )
 
 
 def model_history(

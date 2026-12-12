@@ -11,10 +11,12 @@ from backend.database.search import (
     Price,
     ProductDetails,
     ProductFilters,
+    VariantOrigin,
     find_product_details,
     find_variant_origins,
 )
 from backend.rag.search import search_products as retrieve_products
+from backend.schemas.catalog import ProductCard
 from backend.embeddings.base import EmbeddingError
 from backend.tools import AvailabilityUnavailable, ToolContext, VariantAvailability
 
@@ -115,7 +117,7 @@ def _matches_filters(
     return None if None in checks else True
 
 
-@tool
+@tool(response_format="content_and_artifact")
 def get_product_availability(
     runtime: ToolRuntime[Any],
     variant_ids: Annotated[list[UUID] | None, Field(min_length=1, max_length=25)] = None,
@@ -123,7 +125,7 @@ def get_product_availability(
     min_price: Price | None = None,
     max_price: Price | None = None,
     in_stock: bool = False,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Verifica precio y disponibilidad actuales en la API de la tienda.
 
     Para consultar todos los talles, colores o variantes de un mismo producto, pasá
@@ -134,21 +136,21 @@ def get_product_availability(
     """
     context: ToolContext = runtime.context
     if (product_id is None) == (variant_ids is None):
-        return {"status": "invalid_target", "variants": []}
+        return {"status": "invalid_target", "variants": []}, []
     lookup = context.availability_lookup
     if lookup is None:
         return {
             "status": "unavailable",
             "reason": "provider_not_configured",
             "variants": [],
-        }
+        }, []
 
     try:
         filters = ProductFilters(
             min_price=min_price, max_price=max_price, in_stock=in_stock
         )
     except ValidationError:
-        return {"status": "invalid_filters", "variants": []}
+        return {"status": "invalid_filters", "variants": []}, []
 
     product = None
     attributes = {}
@@ -157,11 +159,12 @@ def get_product_availability(
             if product_id is not None:
                 product = find_product_details(connection, store_id=context.store_id, product_id=product_id)
                 if product is None:
-                    return {"status": "not_found", "variants": []}
+                    return {"status": "not_found", "variants": []}, []
+                card = ProductCard.model_validate(product, from_attributes=True)
                 attributes = {variant.id: variant.attributes for variant in product.variants}
                 requested_ids = list(attributes)
                 origins = {
-                    variant.id: (product.integration_id, variant.external_variant_id, product.currency)
+                    variant.id: VariantOrigin(product.integration_id, variant.external_variant_id, product.currency, card)
                     for variant in product.variants
                 }
             else:
@@ -170,11 +173,11 @@ def get_product_availability(
                     connection, store_id=context.store_id, variant_ids=requested_ids
                 )
     except SQLAlchemyError:
-        return {"status": "error", "variants": []}
+        return {"status": "error", "variants": []}, []
 
     by_integration: dict[UUID, list[str]] = defaultdict(list)
-    for integration_id, external_id, _ in origins.values():
-        by_integration[integration_id].append(external_id)
+    for origin in origins.values():
+        by_integration[origin.integration_id].append(origin.external_variant_id)
 
     quotes = {}
     for integration_id, external_ids in by_integration.items():
@@ -191,8 +194,10 @@ def get_product_availability(
         if variant_id in attributes:
             result["attributes"] = attributes[variant_id]
         if variant_id in origins:
-            integration_id, external_id, currency = origins[variant_id]
-            quote = quotes[integration_id].get(external_id)
+            origin = origins[variant_id]
+            if product is None:
+                result["product_id"] = str(origin.product.id)
+            quote = quotes[origin.integration_id].get(origin.external_variant_id)
             if quote is None:
                 result["status"] = "unverified"
             else:
@@ -202,7 +207,7 @@ def get_product_availability(
                     currency=quote.currency,
                     available=quote.available,
                     stock=quote.stock,
-                    matches_filters=_matches_filters(quote, currency, filters),
+                    matches_filters=_matches_filters(quote, origin.currency, filters),
                 )
         variants.append(result)
 
@@ -213,4 +218,7 @@ def get_product_availability(
     }
     if product is not None:
         response["product"] = {"id": str(product.id), "name": product.name}
-    return response
+    cards = {origin.product.id: origin.product for origin in origins.values()}
+    if product is not None:
+        cards[card.id] = card
+    return response, [card.model_dump(mode="json") for card in cards.values()]

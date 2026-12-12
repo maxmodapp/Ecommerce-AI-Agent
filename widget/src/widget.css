@@ -86,6 +86,7 @@ h2 { flex: 1; font-size: 15px; font-weight: 680; }
 }
 
 .reply { margin-bottom: 14px; }
+.reply-block + .reply-block { margin-block-start: 10px; }
 .answer > * { margin: 0; }
 .answer > * + * { margin-block-start: 8px; }
 .answer p { white-space: pre-line; }

@@ -201,11 +201,15 @@ def test_product_rag_indexes_incrementally_and_filters_one_variant(connection):
     remote_variant = connection.scalar(
         select(ProductVariant.id).where(ProductVariant.product_id == remote)
     )
-    assert find_variant_origins(
+    origins = find_variant_origins(
         connection, store_id=store_a, variant_ids=[variant.id, remote_variant]
-    ) == {
-        variant.id: (integration_a, variant.external_variant_id, "ARS"),
-    }
+    )
+    assert list(origins) == [variant.id]
+    origin = origins[variant.id]
+    assert (origin.integration_id, origin.external_variant_id, origin.currency) == (
+        integration_a, variant.external_variant_id, "ARS",
+    )
+    assert origin.product.id == rain
 
     assert index_products(engine, embedder, store_id=store_a).indexed == 2
     assert index_products(engine, embedder, store_id=store_a).unchanged == 2

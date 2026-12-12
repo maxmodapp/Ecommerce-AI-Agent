@@ -1,4 +1,5 @@
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Annotated, Any, Self
 from uuid import UUID
@@ -17,6 +18,7 @@ from backend.database.models import (
     ProductVariant,
     Store,
 )
+from backend.schemas.catalog import ProductCard
 
 
 FilterText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -74,6 +76,14 @@ class ProductDetails(BaseModel):
 
 class ProductMatch(ProductDetails):
     distance: float
+
+
+@dataclass(frozen=True)
+class VariantOrigin:
+    integration_id: UUID
+    external_variant_id: str
+    currency: str
+    product: ProductCard
 
 
 class DocumentMatch(BaseModel):
@@ -154,13 +164,18 @@ def find_product_details(
 
 def find_variant_origins(
     connection: Connection, *, store_id: UUID, variant_ids: Sequence[UUID]
-) -> dict[UUID, tuple[UUID, str, str]]:
+) -> dict[UUID, VariantOrigin]:
     statement = (
         select(
-            ProductVariant.id,
+            ProductVariant.id.label("variant_id"),
             Product.integration_id,
             ProductVariant.external_variant_id,
             Store.currency,
+            Product.id,
+            Product.name,
+            Product.description,
+            Product.product_url,
+            Product.images,
         )
         .join(Product, Product.id == ProductVariant.product_id)
         .join(Store, Store.id == Product.store_id)
@@ -172,10 +187,10 @@ def find_variant_origins(
         )
     )
     return {
-        variant_id: (integration_id, external_id, currency)
-        for variant_id, integration_id, external_id, currency in connection.execute(
-            statement
+        row["variant_id"]: VariantOrigin(
+            row["integration_id"], row["external_variant_id"], row["currency"], ProductCard.model_validate(row)
         )
+        for row in connection.execute(statement).mappings()
     }
 
 
