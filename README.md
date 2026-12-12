@@ -138,10 +138,11 @@ instalado, verificá sus atributos.
 `stores.widget_config.allowed_origins`. Para el widget local de prueba, el
 entorno usa `CHAT_STORE_PUBLIC_ID` y `CHAT_WIDGET_ORIGIN`.
 
-Abrí DulceMartina, preguntá por un producto del catálogo importado y verificá
-que el widget muestre el texto a medida que llega y las fichas al terminar.
-Recargá la tienda y volvé a abrir el panel para comprobar la recuperación de
-la conversación en un navegador que conserva su cookie.
+Abrí DulceMartina. En escritorio, el panel se abre al terminar de cargar la
+sesión. En el celular, tocá el botón Asistente. Preguntá por un producto del
+catálogo importado y verificá que muestre el texto a medida que llega y las
+fichas al terminar. Recargá la tienda para comprobar que el panel muestre el
+historial en un navegador que conserva su cookie.
 
 ## Modelo de embeddings por tienda
 

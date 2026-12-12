@@ -176,7 +176,11 @@ function Widget() {
   }
 
   useEffect(() => { void loadHistory() }, [])
-  useEffect(() => { if (ready) field.current?.focus() }, [ready])
+  useEffect(() => {
+    if (!ready) return
+    if (document.hasFocus()) field.current?.focus()
+    if (window.parent !== window) window.parent.postMessage({ type: 'shopping-assistant:ready' }, '*')
+  }, [ready])
   useLayoutEffect(() => {
     const list = messages.current
     if (!list) return
