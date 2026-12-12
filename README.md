@@ -83,7 +83,7 @@ Product discovery uses the indexed catalog snapshot. Volatile information such a
 
 Conversation history is persisted in PostgreSQL. Ordered product IDs preserve references such as “the first one” across turns. The context sent to the model is bounded to five completed exchanges and 2,000 history tokens, using Gemini's token counter with a local estimate as fallback. The widget loads the latest 12 messages and supports history pagination.
 
-FastAPI streams text through Server-Sent Events (SSE). The completed reply places each selected product card below its explanation and lists relevant alternatives at the end. Gemini provides the ordered blocks and product IDs, and the backend verifies those IDs against the tool results before attaching catalog cards. The same endpoint also supports conventional JSON responses.
+FastAPI streams text through Server-Sent Events (SSE). Gemini writes a Markdown reply with markers for inline product cards and returns separate lists of mentioned products and relevant alternatives. The backend validates the IDs against tool results, inserts marked cards in place, and appends any unmarked mentions before the alternatives. The same endpoint also supports conventional JSON responses.
 
 [Chat service](backend/services/chat.py) · [Chat API](backend/api/chat.py)
 

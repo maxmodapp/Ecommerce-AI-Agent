@@ -51,7 +51,7 @@ def test_chat_returns_images_and_links_from_catalog(tool_name):
     }
 
 
-def test_structured_reply_keeps_inline_order_and_only_selected_alternatives():
+def test_structured_reply_keeps_inline_cards_and_prioritizes_unmarked_mentions():
     def card(name):
         return {"id": str(uuid4()), "name": name, "description": None, "product_url": None, "images": []}
 
@@ -60,23 +60,26 @@ def test_structured_reply_keeps_inline_order_and_only_selected_alternatives():
     search = tool_result("search_products", {"status": "ok", "products": [extra, second, first, unrelated]})
     availability = tool_result("get_product_availability", {"status": "ok", "variants": []})
     availability.artifact = [stock_card]
-    blocks = [
-        {"type": "text", "text": "Estas son las opciones.", "product_id": None},
-        {"type": "product", "text": "Es liviano.", "product_id": first["id"]},
-        {"type": "product", "text": "Tiene mangas cortas.", "product_id": second["id"]},
-        {"type": "product", "text": "Encontré stock.", "product_id": stock_card["id"]},
-        {"type": "product", "text": "También hay otro color.", "product_id": first["id"]},
-        {"type": "product", "text": "No pude confirmar más opciones.", "product_id": missing_id},
-    ]
+    answer = (
+        f"**Short.** Es liviano.\n\n[[product:{first['id']}]]\n\n"
+        f"También hay medias en stock.\n\n[[product:{stock_card['id']}]]\n\n"
+        f"La remera tiene mangas cortas.\n[[product:{missing_id}]]\n"
+        f"El short también viene en otro color.\n[[product:{first['id']}]]\n"
+        "¿Querés que te confirme el stock en tu talle?"
+    )
     reply = format_response([search, availability, AIMessage(content=json.dumps({
-        "blocks": blocks, "additional_product_ids": [second["id"], missing_id, extra["id"]],
+        "answer": answer,
+        "mentioned_product_ids": [first["id"], missing_id, stock_card["id"], second["id"]],
+        "additional_product_ids": [second["id"], missing_id, extra["id"]],
     }))])
 
-    assert [item.name for item in reply.products] == ["Short", "Remera", "Medias", "Calza"]
-    assert [block.product_id for block in reply.blocks] == [
-        None, first["id"], second["id"], stock_card["id"], None, None,
-    ]
-    assert reply.answer == "\n\n".join(block["text"] for block in blocks)
+    assert [item.name for item in reply.products] == ["Short", "Medias", "Remera", "Calza"]
+    assert [block.product_id for block in reply.blocks] == [first["id"], stock_card["id"], None]
+    assert reply.blocks[0].text == "**Short.** Es liviano."
+    assert reply.blocks[1].text == "También hay medias en stock."
+    assert "La remera tiene mangas cortas." in reply.blocks[-1].text
+    assert reply.blocks[-1].text.endswith("¿Querés que te confirme el stock en tu talle?")
+    assert "[[product:" not in reply.answer
 
 
 def test_chat_validates_input_and_reports_when_disabled(monkeypatch):
@@ -285,7 +288,8 @@ def test_stream_sends_progress_and_persists_the_final_reply_before_replay(chat_s
         yield AgentUpdate("delta", "una remera.")
         yield [tool_result("search_products", {"status": "ok", "products": [product]}),
                AIMessage(content=json.dumps({
-                   "blocks": [{"type": "product", "text": "Encontré una remera.", "product_id": product["id"]}],
+                   "answer": f"Encontré una remera.\n\n[[product:{product['id']}]]",
+                   "mentioned_product_ids": [product["id"]],
                    "additional_product_ids": [],
                }))]
 

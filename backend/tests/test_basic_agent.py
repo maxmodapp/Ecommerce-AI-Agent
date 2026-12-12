@@ -2,7 +2,7 @@ import asyncio
 import json
 from contextlib import nullcontext
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from google.genai.errors import ClientError
 from langchain.messages import AIMessage, AIMessageChunk, HumanMessage, ToolCall, ToolMessage
@@ -28,7 +28,7 @@ class ReadEngine:
 
 
 def _reply(text):
-    return json.dumps({"blocks": [{"type": "text", "text": text, "product_id": None}], "additional_product_ids": []})
+    return json.dumps({"answer": text, "mentioned_product_ids": [], "additional_product_ids": []})
 
 
 def _run_calls(calls, context):
@@ -55,7 +55,7 @@ def test_agent_can_answer_a_greeting_directly():
     result = build_agent(model).invoke({"messages": [HumanMessage(content="Hola")]})
 
     assert not any(isinstance(message, ToolMessage) for message in result["messages"])
-    assert result["structured_response"].blocks[0].text == "¡Hola!"
+    assert result["structured_response"].answer == "¡Hola!"
 
 
 def test_agent_uses_only_the_current_stores_profile(monkeypatch):
@@ -87,15 +87,19 @@ def test_agent_uses_only_the_current_stores_profile(monkeypatch):
 
 
 def test_agent_stream_separates_tool_calls_from_visible_text(monkeypatch):
+    marker_id = UUID(int=1)
+
     class StreamingModel(FakeToolCallingModel):
         async def _astream(self, messages, *args, **kwargs):
             if any(isinstance(message, ToolMessage) for message in messages):
                 yield ChatGenerationChunk(message=AIMessageChunk(content=[
                     {"type": "reasoning", "reasoning": "Texto interno"},
-                    {"type": "text", "text": '{"blocks":[{"type":"text","text":"No encontré '},
+                    {"type": "text", "text": '{"answer":"Encontré una remera.\\n\\n['},
                 ]))
+                yield ChatGenerationChunk(message=AIMessageChunk(content="[prod"))
+                yield ChatGenerationChunk(message=AIMessageChunk(content=f"uct:{marker_id}]"))
                 yield ChatGenerationChunk(message=AIMessageChunk(
-                    content='remeras.","product_id":null}],"additional_product_ids":[]}'
+                    content=']\\n\\n¿Qué talle buscás?","mentioned_product_ids":[],"additional_product_ids":[]}'
                 ))
             else:
                 yield ChatGenerationChunk(message=AIMessageChunk(content="Voy a buscar."))
@@ -114,11 +118,11 @@ def test_agent_stream_separates_tool_calls_from_visible_text(monkeypatch):
     assert events[:-1] == [
         AgentUpdate("delta", "Voy a buscar."),
         AgentUpdate("status", "tools"),
-        AgentUpdate("delta", "No encontré "),
-        AgentUpdate("delta", "remeras."),
+        AgentUpdate("delta", "Encontré una remera.\n\n"),
+        AgentUpdate("delta", "\n\n¿Qué talle buscás?"),
     ]
     assert isinstance(events[-1][-2], ToolMessage)
-    assert json.loads(events[-1][-1].text)["blocks"][0]["text"] == "No encontré remeras."
+    assert json.loads(events[-1][-1].text)["answer"].endswith("¿Qué talle buscás?")
 
 
 def test_agent_can_search_products_and_policies_in_one_turn(monkeypatch):

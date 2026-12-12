@@ -1,6 +1,7 @@
 import argparse
 import json
 import logging
+import re
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
@@ -48,22 +49,23 @@ Si hay requisitos de precio o stock, incluilos en esa llamada
 y ofrecé como válidas solo las variantes verificadas que cumplan todos los requisitos.
 Para políticas y preguntas frecuentes, usá search_policies y basá la respuesta en sus fuentes.
 Si una búsqueda está vacía, decí qué buscaste. Si falló o no pudo verificar un dato, explicalo.
-Devolvé bloques en el orden en que debe leerse la respuesta. Usá text con product_id null para texto
-general. Usá product para vincular una explicación con su tarjeta, usando el ID del producto
-presente en los resultados de este turno. Esto incluye recomendaciones, detalles y disponibilidad.
-En additional_product_ids incluí solo alternativas pertinentes de search_products que no tengan
-su propio bloque. Si no hay alternativas, usá una lista vacía. No completes una cantidad fija.
+En answer escribí un mensaje conversacional en Markdown, con el detalle que pida el cliente.
+Después del párrafo donde presentás cada producto, poné en su propia línea la marca [[product:ID]],
+reemplazando ID por el ID de producto devuelto por la herramienta. Esa marca permite que el cliente
+vea la ficha justo debajo del texto. Poné una marca por producto y seguí redactando con libertad.
+En mentioned_product_ids listá los IDs de los productos mencionados, en el orden en que los nombrás,
+aunque ya tengan marca. En additional_product_ids incluí solo alternativas pertinentes de
+search_products que no hayas mencionado. Usá listas vacías cuando corresponda.
 """
 
 
-class ReplyBlock(BaseModel):
-    type: Literal["text", "product"]
-    text: str
-    product_id: str | None
+PRODUCT_MARKER_PREFIX = "[[product:"
+PRODUCT_MARKER = re.compile(r"\[\[product:([^\r\n]*?)(?:(\]\])|(?=[\r\n]|\Z))")
 
 
 class ShoppingReply(BaseModel):
-    blocks: list[ReplyBlock]
+    answer: str
+    mentioned_product_ids: list[str]
     additional_product_ids: list[str]
 
 
@@ -137,18 +139,19 @@ def _partial_answer(content: str) -> str:
     start = content.lstrip()
     if not start:
         return ""
-    if not start.startswith("{"):
-        return content
-    try:
-        blocks = from_json(start, allow_partial="trailing-strings").get("blocks")
-    except ValueError:
-        return ""
-    if not isinstance(blocks, list):
-        return ""
-    return "\n\n".join(
-        block["text"] for block in blocks
-        if isinstance(block, dict) and isinstance(block.get("text"), str) and block["text"]
-    )
+    answer = content
+    if start.startswith("{"):
+        try:
+            answer = from_json(start, allow_partial="trailing-strings").get("answer")
+        except ValueError:
+            return ""
+        if not isinstance(answer, str):
+            return ""
+    for length in range(len(PRODUCT_MARKER_PREFIX) - 1, 0, -1):
+        if answer.endswith(PRODUCT_MARKER_PREFIX[:length]):
+            answer = answer[:-length]
+            break
+    return PRODUCT_MARKER.sub("", answer)
 
 
 async def stream_turn(
@@ -286,7 +289,7 @@ def main() -> None:
         elif isinstance(message, ToolMessage):
             print(f"Resultado de la herramienta {message.content}")
 
-    print("\n\n".join(block.text for block in result["structured_response"].blocks))
+    print(PRODUCT_MARKER.sub("", result["structured_response"].answer).strip())
 
 
 if __name__ == "__main__":

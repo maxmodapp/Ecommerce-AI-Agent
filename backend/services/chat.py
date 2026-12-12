@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from secrets import token_urlsafe
+from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
@@ -14,7 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
-from backend.agents.basic import AgentUpdate, ReplyBlock, ShoppingReply
+from backend.agents.basic import AgentUpdate, PRODUCT_MARKER, ShoppingReply
 from backend.core.config import Settings
 from backend.database.conversations import (
     completed_turns, create_widget_conversation, current_conversation, find_chat_session, find_client_message,
@@ -41,6 +42,12 @@ class ChatError(Exception):
 class PolicySource(BaseModel):
     title: str
     source_url: str | None
+
+
+class ReplyBlock(BaseModel):
+    type: Literal["text", "product"]
+    text: str
+    product_id: str | None
 
 
 class ChatResponse(BaseModel):
@@ -115,27 +122,37 @@ def format_response(messages: Sequence[BaseMessage]) -> ChatResponse:
         return ChatResponse(answer=answer, products=list(products.values()), sources=list(sources.values()))
 
     structured = ShoppingReply.model_validate_json(answer)
+    clean_answer = PRODUCT_MARKER.sub("", structured.answer).strip("\r\n")
+    if not clean_answer.strip():
+        raise ChatError(502, "El asistente no generó una respuesta.")
+
     shown: dict[str, ProductCard] = {}
     blocks: list[ReplyBlock] = []
-    for block in structured.blocks:
-        if not block.text.strip():
-            continue
-        product_id = block.product_id if block.type == "product" else None
-        if product_id in products and product_id not in shown and len(shown) < MAX_REPLY_PRODUCTS:
+    fragments: list[str] = []
+    cursor = 0
+    for marker in PRODUCT_MARKER.finditer(structured.answer):
+        fragments.append(structured.answer[cursor:marker.start()])
+        cursor = marker.end()
+        product_id = marker[1].strip()
+        if marker[2] and product_id in products and product_id not in shown and len(shown) < MAX_REPLY_PRODUCTS:
             shown[product_id] = products[product_id]
-            blocks.append(block)
-        else:
-            blocks.append(ReplyBlock(type="text", text=block.text, product_id=None))
-    for product_id in structured.additional_product_ids:
+            blocks.append(ReplyBlock(type="product", text="".join(fragments).strip("\r\n"), product_id=product_id))
+            fragments.clear()
+    tail = "".join(fragments) + structured.answer[cursor:]
+    if tail.strip():
+        blocks.append(ReplyBlock(type="text", text=tail.strip("\r\n"), product_id=None))
+
+    fallback_ids = [
+        *structured.mentioned_product_ids,
+        *(product_id for product_id in structured.additional_product_ids if product_id in search_ids),
+    ]
+    for product_id in fallback_ids:
         if len(shown) == MAX_REPLY_PRODUCTS:
             break
-        if product_id in search_ids:
+        if product_id in products:
             shown.setdefault(product_id, products[product_id])
-    if not blocks:
-        raise ChatError(502, "El asistente no generó una respuesta.")
     return ChatResponse(
-        answer="\n\n".join(block.text for block in blocks),
-        products=list(shown.values()), sources=list(sources.values()), blocks=blocks,
+        answer=clean_answer, products=list(shown.values()), sources=list(sources.values()), blocks=blocks,
     )
 
 
