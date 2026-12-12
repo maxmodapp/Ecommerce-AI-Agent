@@ -1,181 +1,217 @@
-# AI Shopping & Customer Support Agent
+# AI Ecommerce Agent Platform
 
-Asistente de compras y atención al cliente para ecommerce. La primera
-integración es DulceMartina. El widget permite buscar productos, consultar
-precio y stock en vivo y responder preguntas sobre las políticas de la tienda.
+**A multi-tenant, platform-agnostic AI assistant for ecommerce that connects shoppers with real products and store information through natural conversation.**
 
-## Arranque local
+The assistant helps customers discover products, check current prices and stock, and get answers about store policies without navigating multiple pages or searching through an entire catalog.
 
-Usá Docker Desktop con contenedores Linux y Docker Compose. Ejecutá los
-comandos desde la raíz del proyecto en PowerShell.
+Rather than building a separate chatbot for every store, this project provides a shared AI backend and an embeddable chat widget. A store adapter connects each ecommerce system to a common data model, allowing new integrations without redesigning the agent or the user interface.
 
-```powershell
-if (-not (Test-Path -LiteralPath '.env')) { Copy-Item '.env.example' '.env' }
-docker compose config --quiet
-docker compose up --build --wait
-Invoke-RestMethod http://127.0.0.1:8000/api/v1/health
+The long-term vision is a self-service SaaS platform where merchants can connect their stores, synchronize their catalogs and policies, customize their assistants, and install the widget through guided onboarding. The architecture is designed to support multiple ecommerce platforms, with DulceMartina as the first live integration and Shopify and Tiendanube planned next.
+
+**[Try the live assistant on DulceMartina](https://dulcemartina.com.ar/)** · [Features](#features) · [Architecture](#architecture) · [Run locally](#run-locally) · [Roadmap](#roadmap)
+
+## Live integration
+
+The assistant is deployed in **DulceMartina**, a real clothing ecommerce website that I also developed. It uses the store's published catalog, product images, and live variant availability rather than a mock product dataset.
+
+Open the chat widget on [dulcemartina.com.ar](https://dulcemartina.com.ar/) and try a conversation in Spanish:
+
+| Use case | Example |
+| --- | --- |
+| Product discovery | “¿Tenés algo cómodo para entrenar?” |
+| Search with specific requirements | “¿Tenés pijamas en talle M?” |
+| Contextual follow-up | “¿Del primero, qué talles están disponibles y cuánto cuesta?” |
+| Customer support | “¿Cómo funcionan los cambios?” |
+
+## Features
+
+- **Conversational product discovery:** semantic search understands natural-language requests, with structured filters for category, brand, size, and color.
+- **Live price and stock verification:** checks current availability through the store API instead of relying solely on indexed catalog data.
+- **Grounded customer support:** retrieves relevant store policy excerpts to answer questions using store-specific information.
+- **Interactive shopping experience:** displays product cards with images and links, streams responses, and understands follow-up references to previously shown products.
+- **Persistent conversations:** returning guests can resume their chats when the browser retains the session.
+- **Reusable store integrations:** a shared backend and widget, store-scoped data, configurable agent behavior, and adapter-based catalog and policy imports.
+- **Flexible embedding providers:** supports hosted and local models, incremental indexing, and per-store embedding profiles.
+
+The current assistant is read-only: it supports discovery, information retrieval, and availability checks, not order placement or cart modification.
+
+## Architecture
+
+The system separates agent orchestration, retrieval, data persistence, and ecommerce integrations. Store-specific API contracts are handled by adapters, while the core agent and widget operate on shared interfaces.
+
+```mermaid
+flowchart LR
+    Widget["Storefront widget"] <-->|"Chat, history, SSE"| API["FastAPI"]
+    API --> Agent["Gemini + LangChain / LangGraph"]
+    API -->|"Sessions and messages"| DB[("PostgreSQL + pgvector")]
+    Agent --> Tools["Read-only tools"]
+    Tools --> Retrieval["RAG: semantic search + SQL"]
+    Retrieval --> DB
+    Retrieval --> Embeddings["Embedding provider"]
+    Tools -->|"Live prices and stock"| Adapter["Store adapter"]
+    Sync["Sync and indexing services"] --> Adapter
+    Sync --> DB
+    Sync --> Embeddings
+    Adapter --> Store["Ecommerce API and policy content"]
 ```
 
-El resultado esperado es HTTP `200` con `{"status":"ok"}`. FastAPI publica
-su documentación interactiva en [localhost:8000/docs](http://127.0.0.1:8000/docs).
-El contenedor de la API aplica `alembic upgrade head` antes de arrancar.
-Para reflejar cambios en el código, repetí `docker compose up --build --wait`.
-`docker compose down` detiene el entorno y conserva los volúmenes de datos
-y modelos.
+### Agent and tool calling
 
-## Pruebas
+Gemini receives the shopper's message, the store profile, and recent conversation context. The model can answer directly or select one or more tools through LangChain's agent loop. Tool results are returned to the model, which can make further calls before generating its final response, within an execution limit.
 
-```powershell
+| Tool | Responsibility |
+| --- | --- |
+| `search_products` | Retrieve semantically relevant products while enforcing structured filters in SQL. |
+| `get_product_details` | Retrieve an identified product, its images, and variants from PostgreSQL. |
+| `get_product_availability` | Verify current prices and stock for a product or selected variants against the store API. |
+| `search_policies` | Retrieve relevant indexed policy excerpts and their source metadata. |
+
+[Agent implementation and prompt](backend/agents/basic.py)
+
+### Retrieval-augmented generation (RAG)
+
+The system uses two retrieval strategies, both backed by PostgreSQL and pgvector:
+
+- **Product retrieval:** one embedding per product, model, and revision, generated from descriptive catalog fields. Cosine-distance ranking is combined with exact SQL filters on structured data. If size and color are requested together, the same variant must satisfy both conditions.
+- **Policy retrieval:** store documents are split into chunks and retrieved by semantic relevance, with source metadata available to the agent.
+
+Product discovery uses the indexed catalog snapshot. Volatile information such as prices and stock is verified on demand through the store adapter.
+
+[Retrieval service](backend/rag/search.py) · [SQL queries](backend/database/search.py)
+
+### Conversation and streaming
+
+Conversation history is persisted in PostgreSQL. Ordered product IDs preserve references such as “the first one” across turns. The context sent to the model is bounded to five completed exchanges and 2,000 history tokens, using Gemini's token counter with a local estimate as fallback. The widget loads the latest 12 messages and supports history pagination.
+
+FastAPI streams text through Server-Sent Events (SSE), returning structured product cards and sources with the completed reply. The same endpoint also supports conventional JSON responses.
+
+[Chat service](backend/services/chat.py) · [Chat API](backend/api/chat.py)
+
+## Key engineering decisions
+
+| Decision | Rationale and implementation |
+| --- | --- |
+| Adapter-based integration | Normalize external product and variant records into common schemas. Add new store integrations without duplicating the agent or widget. |
+| Multi-tenant architecture | Scope catalog, policy, and conversation queries to each store; configure store-specific agent behavior and permitted storefront origins. |
+| Snapshot-based synchronization | Validate imported catalogs, preserve internal IDs during upserts, and deactivate products removed from the source. Keep live availability checks separate from discovery. |
+| Incremental indexing | Reuse unchanged product embeddings and policy chunks for the same model and revision. Build a replacement index before activating a new embedding profile, subject to a coverage check. |
+| Session security and reliable turns | Store hashed session tokens, use secure HTTP-only cookies with an in-memory fallback, replay saved responses on retries using client message IDs, and serialize overlapping turns with a per-conversation lock. |
+
+[Adapter contracts](backend/integrations/base.py) · [Catalog sync](backend/services/catalog_sync.py) · [Indexing](backend/services/indexing.py) · [Data model](backend/database/models.py) · [Session and message storage](backend/database/conversations.py)
+
+## Technology stack
+
+| Layer | Technologies |
+| --- | --- |
+| Backend | Python 3.12, FastAPI |
+| AI orchestration | Google Gemini, LangChain, LangGraph |
+| Embeddings | BGE-M3 via Cloudflare Workers AI; optional local multilingual E5 with Sentence Transformers and PyTorch |
+| Database and retrieval | PostgreSQL, pgvector, SQLAlchemy, Alembic |
+| Frontend | React, TypeScript, Vite |
+| Testing | pytest |
+| Deployment | Docker Compose for local development; Northflank and Neon for the live integration |
+
+## Store integration
+
+The integration workflow currently runs through the CLI:
+
+1. Connect a store through an adapter implementing the shared integration contracts.
+2. Import and normalize its catalog and policy content into PostgreSQL, then index it using the store's embedding profile.
+3. Configure the store's agent behavior and allowed storefront origins.
+4. Load `/widget/widget.js` on the storefront with its `data-store-id`. The loader embeds the React chat interface in an iframe.
+
+DulceMartina is the first implemented adapter. Other ecommerce platforms require their own adapters; merchant self-service onboarding is planned, not yet implemented.
+
+[Adapter contracts](backend/integrations/base.py) · [Widget loader](widget/src/loader.ts)
+
+## Run locally
+
+**Prerequisites:** Docker with Linux containers and Docker Compose. To enable real model calls using the hosted embedding profile, you also need a [Gemini API key](https://aistudio.google.com/apikey) and [Cloudflare Workers AI credentials](https://developers.cloudflare.com/workers-ai/get-started/rest-api/).
+
+### 1. Start the services
+
+Copy [`.env.example`](.env.example) to `.env` in the repository root and run:
+
+```sh
+docker compose up --build --wait
+```
+
+The API applies database migrations on startup. The default configuration also supports running tests with provider test doubles without external AI credentials.
+
+[Health check](http://127.0.0.1:8000/api/v1/health) · [API documentation](http://127.0.0.1:8000/docs)
+
+### 2. Enable the assistant and import a catalog
+
+Set the following variables in `.env`, using a Gemini model ID available to your account:
+
+```dotenv
+CHAT_ENABLED=true
+LOCAL_EMBEDDINGS_ENABLED=false
+GEMINI_API_KEY=<your Gemini API key>
+GEMINI_MODEL=<your Gemini model ID>
+CLOUDFLARE_ACCOUNT_ID=<your Cloudflare account ID>
+CLOUDFLARE_API_TOKEN=<your Workers AI token>
+```
+
+Rebuild the services and import DulceMartina's public catalog into a fresh local database:
+
+```sh
+docker compose up --build --wait
+docker compose exec api python -m backend.integrations.dulcemartina \
+  --store dulcemartina \
+  --base-url https://dulcemartina.com.ar \
+  --public-url https://dulcemartina.com.ar \
+  --new-store-profile cloudflare-bge-m3
+```
+
+Open the [local chat widget](http://127.0.0.1:8000/embed/dulcemartina) or run a sample turn from the CLI, which prints tool calls and results alongside the final answer:
+
+```sh
+docker compose exec api python -m backend.agents.basic \
+  --store dulcemartina "¿Tenés remeras de algodón?"
+```
+
+Rerun the integration command to refresh the catalog.
+
+<a name="modelo-de-embeddings-por-tienda"></a>
+<details>
+<summary>Optional: local embeddings and policy retrieval</summary>
+
+For local E5 embeddings, set `LOCAL_EMBEDDINGS_ENABLED=true` before building and use `--new-store-profile e5-local` when creating a store. The model downloads on first use; chat still uses Gemini. For an existing store, run `python -m backend.embeddings` inside the API container with the `reindex` and then `activate` subcommands, passing `--store` and `--profile` to each.
+
+To test policy retrieval, add your own sample policy text to `backend/integrations/dulcemartina/politicas.md`. The adapter imports it as one document and the indexer splits it into chunks.
+
+```sh
+docker compose up --build --wait
+docker compose exec api python -m backend.integrations.dulcemartina \
+  --store dulcemartina --policies
+```
+
+</details>
+
+### 3. Run the tests
+
+```sh
 docker compose exec api python -m pytest
 docker compose exec api python -m pytest -m integration
-docker compose exec api alembic current
-docker compose run --rm --no-deps api uv run --locked --extra embeddings python -m pytest -m embeddings
 ```
 
-- La suite predeterminada usa dobles de prueba para las dependencias que
-  necesita simular, incluido Gemini.
-- Las pruebas de integración usan PostgreSQL. Para revisar la versión del
-  esquema, `alembic current` debe indicar `head`.
-- La prueba de embeddings necesita las dependencias opcionales y los pesos de
-  E5. La primera ejecución descarga los archivos públicos al volumen
-  `embedding-cache`. Con los pesos en caché podés probar sin descarga pasando
-  `-e HF_HUB_OFFLINE=1` a `docker compose run`.
+The [test suite](backend/tests/) covers tool calling, streaming, retries, catalog synchronization, store scoping, and vector retrieval against PostgreSQL in integration tests.
 
-Para comprobar la recuperación local de PostgreSQL, ejecutá
-`docker compose stop db` y consultá `/api/v1/health`. Debe devolver `503`.
-Volvé a levantar la base con `docker compose up -d --wait db`. El endpoint
-debe volver a `200`.
+Stop the local services with `docker compose down`; the database volume is preserved.
 
-Para inspeccionar PostgreSQL desde PowerShell, entrá a `psql`.
+## Roadmap
 
-```powershell
-docker compose exec db sh -c 'PGUSER=$POSTGRES_USER PGDATABASE=$POSTGRES_DB exec psql -X'
-```
+The goal is to evolve the current integration into a reusable, self-service AI platform for ecommerce.
 
-En `psql`, `\dt` lista las tablas, `\d products` muestra sus columnas y `\q`
-cierra la sesión. Los [modelos SQLAlchemy](backend/database/models.py)
-definen las tablas y sus relaciones.
-
-## Gemini y agente por consola
-
-El arranque básico y las pruebas locales pueden ejecutarse con
-`GEMINI_API_KEY` y `GEMINI_MODEL` vacías. Para probar el agente real, creá una
-clave en Google AI Studio, confirmá que el proyecto esté en el nivel
-gratuito y guardá en `.env` la clave y el ID de un modelo habilitado para
-ese proyecto. [Claves de Gemini](https://aistudio.google.com/apikey) ·
-[Cuotas del proyecto](https://aistudio.google.com/rate-limit).
-
-Con Compose iniciado, ejecutá el agente por consola.
-
-```powershell
-docker compose run --rm --no-deps api python -m backend.agents.basic "Tenés remeras de algodón?"
-```
-
-La salida incluye las llamadas a herramientas, sus resultados y la respuesta
-final. El comercio predeterminado es `tienda-demo`. Para consultar el catálogo
-importado de DulceMartina, agregá `--store dulcemartina` al comando después de
-sincronizarlo. Un error `429` indica un límite de uso del proyecto. Un `5xx`
-indica un error del servicio. [Diagnóstico de Gemini](https://aistudio.google.com/docs/troubleshooting).
-
-## Catálogo y widget en DulceMartina
-
-Con Gemini configurado en `.env`, habilitá `CHAT_ENABLED=true` y reconstruí.
-
-```powershell
-docker compose up --build --wait --wait-timeout 180
-```
-
-El primer uso de E5 descarga los archivos públicos del modelo y del
-tokenizador local al volumen `embedding-cache`.
-
-Con DulceMartina corriendo en `http://localhost:3000`, sincronizá su catálogo.
-
-```powershell
-docker compose exec api python -m backend.integrations.dulcemartina --base-url http://host.docker.internal:3000 --public-url http://localhost:3000
-```
-
-`--base-url` es el origen alcanzable desde Docker. `--public-url` es el origen
-que usa el comprador para los enlaces y se registra como origen permitido
-para el widget. El comando usa `dulcemartina` como ID público. Su salida
-muestra los productos creados, actualizados y desactivados, y los embeddings
-generados o reutilizados. Para repetir una sincronización manual, ejecutá el
-mismo comando.
-
-El comando también inicializa la descripción del perfil de DulceMartina
-como tienda de ropa si todavía falta ese campo. El tono es opcional.
-
-Si estás integrando DulceMartina y tenés las políticas de la tienda, guardalas
-en el archivo local `backend/integrations/dulcemartina/politicas.md`.
-Reconstruí la imagen si agregaste o editaste ese archivo y después ejecutá
-la importación.
-
-```powershell
-docker compose up --build --wait api
-docker compose exec api python -m backend.integrations.dulcemartina --policies --store dulcemartina
-```
-
-La importación lee la copia local incluida en el contenedor como un documento
-y muestra cuántos embeddings generó o reutilizó.
-
-En `app/layout.tsx` de DulceMartina, agregá `import Script from "next/script"`
-si hace falta y usá este bloque dentro de `<body>`. Si el script ya está
-instalado, verificá sus atributos.
-
-```tsx
-{process.env.NODE_ENV === "development" && (
-  <Script
-    id="dm-shopping-assistant"
-    src="http://localhost:8000/widget/widget.js"
-    data-store-id="dulcemartina"
-    data-title="Asistente de DulceMartina"
-    strategy="afterInteractive"
-  />
-)}
-```
-
-`data-store-id` selecciona el comercio. Si se omite, el script usa
-`tienda-demo`. El origen de una tienda configurada debe estar en
-`stores.widget_config.allowed_origins`. Para el widget local de prueba, el
-entorno usa `CHAT_STORE_PUBLIC_ID` y `CHAT_WIDGET_ORIGIN`.
-
-Abrí DulceMartina. En escritorio, el panel se abre al terminar de cargar la
-sesión. En el celular, tocá el botón Asistente. Preguntá por un producto del
-catálogo importado y verificá que muestre el texto a medida que llega y las
-fichas al terminar. Recargá la tienda para comprobar que el panel muestre el
-historial en un navegador que conserva su cookie.
-
-## Modelo de embeddings por tienda
-
-Las tiendas empiezan con `e5-local`. Para probar BGE-M3, completá
-`CLOUDFLARE_ACCOUNT_ID` y `CLOUDFLARE_API_TOKEN` en `.env`. Aplicá el código
-y las migraciones con `docker compose up -d --build --wait`. Para la primera
-prueba usá una copia de tu PostgreSQL de desarrollo.
-
-```powershell
-docker compose exec api python -m backend.embeddings reindex --store dulcemartina --profile cloudflare-bge-m3
-docker compose exec api python -m backend.embeddings activate --store dulcemartina --profile cloudflare-bge-m3
-```
-
-`reindex` genera vectores para los productos y documentos que ya están en
-PostgreSQL, para ese perfil y esa tienda. Conserva los vectores vigentes y
-puede reutilizar el trabajo guardado al repetir el comando. `activate`
-cambia el perfil de búsqueda solo cuando todos los registros activos de la
-tienda tienen vectores vigentes para el modelo elegido. Las sincronizaciones
-posteriores usan el perfil activo.
-
-Para volver a E5, ejecutá `activate` con `--profile e5-local`. Si hubo
-cambios desde la última vez que se indexó E5, ejecutá primero `reindex` para
-ese perfil. Una imagen para alojar solo tiendas con BGE-M3 puede construirse
-con `LOCAL_EMBEDDINGS_ENABLED=false`. Para usar E5 en esa imagen, habilitá
-la opción y reconstruí. El valor de la opción solo controla las dependencias
-locales y se configura aparte de la selección por tienda.
-
-En un servicio que construye el Dockerfile directamente, configurá
-`LOCAL_EMBEDDINGS_ENABLED=false` como argumento de build y como variable de
-entorno de la API. Configurá `CHAT_ENABLED=true` en el entorno de ejecución.
-El conteo del historial usa el modelo Gemini configurado a través de su API.
-
-Para una instalación nueva de DulceMartina en una imagen liviana, agregá
-`--new-store-profile cloudflare-bge-m3` al comando inicial del catálogo.
-Para una tienda existente, usá los comandos de reindexación y activación.
+| Capability | Current status |
+| --- | --- |
+| Shopping assistant, policy retrieval, live availability, and streaming widget | Implemented |
+| Multi-tenant backend, shared data model, and adapter architecture | Implemented |
+| Live DulceMartina integration | Deployed |
+| Store setup, catalog and policy synchronization | Implemented through the CLI; manual imports |
+| Tiendanube and Shopify integrations | Planned |
+| Event-driven catalog synchronization and periodic reconciliation | Planned |
+| Authenticated order and cart workflows | Planned |
+| Guided merchant onboarding and widget installation | Planned |
 
