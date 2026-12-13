@@ -19,7 +19,7 @@ Open the chat widget on [dulcemartina.com.ar](https://dulcemartina.com.ar/) and 
 | Use case | Example |
 | --- | --- |
 | Product discovery | “¿Tenés algo cómodo para entrenar?” |
-| Search with specific requirements | “¿Tenés pijamas en talle M?” |
+| Search with specific requirements | “¿Tenés remeras de algodon?” |
 | Contextual follow-up | “¿Del primero, qué talles están disponibles y cuánto cuesta?” |
 | Customer support | “¿Cómo funcionan los cambios?” |
 
